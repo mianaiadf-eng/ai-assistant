@@ -212,6 +212,20 @@ def test_destructive_never_runs_without_confirm():
     assert pending.take(ctx.pending.id, "t1", "tok") is None  # ใช้ซ้ำไม่ได้
 
 
+def test_expired_pending_cannot_be_confirmed(monkeypatch):
+    """รายการรอยืนยันที่เกินอายุ (TTL_SECONDS = 300 วินาที) ยืนยันไม่ได้ และไม่มีคำขอไประบบเดิม"""
+    reqs = []
+    ts, agent = toolset(reqs, seen_ids={"c1"})
+    ctx = Ctx("t1", "tok", agent=agent)
+    run(ts.run("call_action", {"action_id": "deleteCard", "args": {"id": "c1"}}, ctx))
+    assert ctx.pending is not None
+
+    now = pending.time.time()
+    monkeypatch.setattr(pending.time, "time", lambda: now + pending.TTL_SECONDS + 1)
+    assert pending.take(ctx.pending.id, "t1", "tok") is None   # หมดอายุแล้ว
+    assert ("DELETE", "/api/cards/c1") not in reqs              # ไม่มีคำขอลบถูกส่งออกไป
+
+
 def test_destructive_with_unknown_id_is_rejected_before_confirm():
     reqs = []
     ts, agent = toolset(reqs, seen_ids={"nope"})
