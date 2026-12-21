@@ -1,0 +1,40 @@
+# nginx หน้า Firefly III: แทรก widget ผู้ช่วยโดยไม่แก้โค้ด Firefly
+# (ไฟล์ template: ${ASSISTANT_*} ถูกแทนค่าจาก .env ตอน container เริ่ม)
+#
+# Firefly ส่ง Content-Security-Policy: script-src 'strict-dynamic' 'nonce-...' และ connect-src 'self' ...
+# - สคริปต์ที่แทรกต้องมี nonce เดียวกับใน header  -> ดึง nonce จาก header ของ Firefly มาใส่ (ไม่ต้องปิด CSP)
+# - widget ต้องต่อ ${ASSISTANT_URL} (HTTP + WebSocket) -> เติมเข้า connect-src
+# ส่วนอื่นของ CSP คงเดิม
+
+map $upstream_http_content_security_policy $ai_nonce {
+    "~'nonce-(?<ai_n>[^']+)'"  $ai_n;
+    default                    "";
+}
+
+map $upstream_http_content_security_policy $ai_csp {
+    "~^(?<ai_pre>.*connect-src)(?<ai_post>.*)$"  "$ai_pre ${ASSISTANT_URL} ${ASSISTANT_WS}$ai_post";
+    default                                      $upstream_http_content_security_policy;
+}
+
+server {
+    listen 80;
+    client_max_body_size 64m;
+
+    location / {
+        proxy_pass http://app:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+
+        proxy_hide_header Content-Security-Policy;
+        add_header Content-Security-Policy $ai_csp always;
+
+        proxy_set_header Accept-Encoding "";     # sub_filter ต้องอ่าน HTML ที่ไม่บีบอัด
+        sub_filter '</body>' '<script nonce="$ai_nonce" src="${ASSISTANT_URL}/widget.js" data-tenant="${ASSISTANT_TENANT}" data-key="${ASSISTANT_KEY}" defer></script></body>';
+        sub_filter_once on;
+        sub_filter_types text/html;
+    }
+}
