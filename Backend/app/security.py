@@ -8,6 +8,7 @@
   หมายเหตุ: Origin ปลอมได้ถ้าไม่ได้เรียกจากเบราว์เซอร์ จึงยังต้องมี token ของผู้ใช้ในระบบทุกครั้ง
   (key นี้กันแค่การนำ widget ไปใช้บนเว็บอื่น ไม่ได้แทนการยืนยันตัวตนของผู้ใช้)
 """
+import re
 import secrets
 
 from fastapi import HTTPException, Request
@@ -35,15 +36,121 @@ def authorize(request: Request, tenant_id: str) -> None:
     check_access(request.headers.get("x-api-key", ""), request.headers.get("origin", ""), tenant_id)
 
 
+# ---------------------------------------------------------------- ค่าตั้งของ widget ต่อ client
+#
+# แต่ละระบบเก็บตัวตนผู้ใช้และยืนยันตัวตนกับ API ต่างกัน จึงตั้งใน tenants.json แทนการเขียนตายตัวใน widget
+#   "widget": {
+#     "token":   {"from": "cookie"|"localStorage"|"sessionStorage"|"meta"|"global", "name": "...", "field"?: "a.b"},
+#     "request": {
+#       "auth":    "bearer" (ค่าเริ่มต้นเมื่อมี token) | "none" | {"header": "X-Auth-Token", "prefix": ""},
+#       "csrf":    {"from": "cookie"|"meta", "name": "XSRF-TOKEN", "header": "X-XSRF-TOKEN"},
+#       "headers": {"X-Requested-With": "XMLHttpRequest"}
+#     }
+#   }
+TOKEN_SOURCES = ("cookie", "localStorage", "sessionStorage", "meta", "global")
+CSRF_SOURCES = ("cookie", "meta")
+_HEADER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
+_PATH = re.compile(r"^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$")
+# header ที่ widget ตั้งเอง หรือเบราว์เซอร์ไม่ยอมให้ตั้ง
+_RESERVED_HEADERS = {"cookie", "host", "origin", "referer", "content-length", "content-type"}
+
+
+def _str(cfg: dict, key: str, where: str, required: bool = True) -> str | None:
+    v = cfg.get(key)
+    if v is None and not required:
+        return None
+    if not isinstance(v, str) or not v.strip() or "\r" in v or "\n" in v:
+        raise ValueError(f"{where}.{key} ต้องเป็นข้อความที่ไม่ว่าง")
+    return v.strip()
+
+
+def _header(name, where: str) -> str:
+    if not isinstance(name, str) or not _HEADER_NAME.match(name) or name.lower() in _RESERVED_HEADERS:
+        raise ValueError(f"{where}: ชื่อ header {name!r} ใช้ไม่ได้")
+    return name
+
+
+def _token(cfg, where: str) -> dict | None:
+    if cfg is None:
+        return None
+    if not isinstance(cfg, dict) or cfg.get("from") not in TOKEN_SOURCES:
+        raise ValueError(f"{where}.from ต้องเป็นหนึ่งใน {TOKEN_SOURCES}")
+    out = {"from": cfg["from"], "name": _str(cfg, "name", where)}
+    if cfg["from"] == "global" and not _PATH.match(out["name"]):
+        raise ValueError(f"{where}.name ต้องเป็นชื่อตัวแปรใน window เช่น App.user.token")
+    field = _str(cfg, "field", where, required=False)
+    if field is not None:
+        if not _PATH.match(field):
+            raise ValueError(f"{where}.field ต้องเป็นชื่อช่องแบบ a.b.c")
+        out["field"] = field
+    return out
+
+
+def _request(cfg, has_token: bool, where: str) -> dict:
+    cfg = cfg or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{where} ต้องเป็น object")
+    auth = cfg.get("auth", "bearer" if has_token else "none")
+    if auth == "bearer":
+        auth = {"header": "Authorization", "prefix": "Bearer "}
+    elif auth == "none":
+        auth = None
+    elif isinstance(auth, dict):
+        prefix = auth.get("prefix", "")
+        if not isinstance(prefix, str) or "\r" in prefix or "\n" in prefix:
+            raise ValueError(f"{where}.auth.prefix ต้องเป็นข้อความ")
+        auth = {"header": _header(auth.get("header"), f"{where}.auth"), "prefix": prefix}
+    else:
+        raise ValueError(f"{where}.auth ต้องเป็น \"bearer\", \"none\" หรือ {{\"header\", \"prefix\"}}")
+    if auth is not None and not has_token:
+        raise ValueError(f"{where}.auth ต้องตั้ง widget.token ด้วย (ไม่รู้ว่าจะเอา token จากไหน)")
+
+    csrf = cfg.get("csrf")
+    if csrf is not None:
+        if not isinstance(csrf, dict) or csrf.get("from") not in CSRF_SOURCES:
+            raise ValueError(f"{where}.csrf.from ต้องเป็นหนึ่งใน {CSRF_SOURCES}")
+        csrf = {"from": csrf["from"], "name": _str(csrf, "name", f"{where}.csrf"),
+                "header": _header(csrf.get("header"), f"{where}.csrf")}
+
+    headers = cfg.get("headers") or {}
+    if not isinstance(headers, dict):
+        raise ValueError(f"{where}.headers ต้องเป็น object")
+    clean = {}
+    for k, v in headers.items():
+        if not isinstance(v, str) or "\r" in v or "\n" in v:
+            raise ValueError(f"{where}.headers.{k} ต้องเป็นข้อความบรรทัดเดียว")
+        clean[_header(k, f"{where}.headers")] = v
+    return {"auth": auth, "csrf": csrf, "headers": clean}
+
+
+def widget_host(tenant_id: str) -> dict:
+    """ค่าตั้งของ widget ที่ตรวจและเติมค่าเริ่มต้นแล้ว (ValueError ถ้าตั้งผิด)"""
+    widget = (TENANTS.get(tenant_id) or {}).get("widget") or {}
+    where = f"tenants.json [{tenant_id}].widget"
+    if not isinstance(widget, dict):
+        raise ValueError(f"{where} ต้องเป็น object")
+    token = _token(widget.get("token"), f"{where}.token")
+    return {"token": token, "request": _request(widget.get("request"), token is not None, f"{where}.request")}
+
+
+def validate_tenants() -> None:
+    """ตรวจ tenants.json ตอนเปิดเซิร์ฟเวอร์ ตั้งผิดให้รู้ทันที ไม่ใช่ไปพังตอนผู้ใช้เปิด widget"""
+    for tenant_id in TENANTS:
+        widget_host(tenant_id)
+
+
 def widget_config(tenant_id: str) -> dict:
     """ค่าที่ widget ต้องรู้ (ไม่มีความลับ)"""
     tenant = TENANTS.get(tenant_id) or {}
+    host = widget_host(tenant_id)
     return {
         "tenant_id": tenant_id,
         "title": tenant.get("title") or tenant_id,
         # token ของผู้ใช้เอามาจากไหนในหน้าเว็บระบบหลัก เช่น {"from": "cookie", "name": "accessToken"}
         # ไม่ตั้ง = widget สร้างรหัสผู้ใช้ชั่วคราวเอง แล้วให้ผู้ใช้ผูกบัญชีทีละระบบ
-        "token": (tenant.get("widget") or {}).get("token"),
+        "token": host["token"],
+        # วิธีเรียก API ของระบบที่ฝัง widget จากหน้าเว็บ: header ยืนยันตัวตน, CSRF, header เพิ่มเติม
+        "request": host["request"],
         # ระบบที่ฝัง widget: เมื่อแก้ข้อมูลระบบนี้สำเร็จ widget จะแจ้งหน้าเว็บให้อัปเดต
         "host_agent": tenant.get("host_agent"),
     }

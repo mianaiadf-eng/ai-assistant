@@ -19,13 +19,15 @@ from app.schemas import (
     AgentInfo, ChatRequest, ChatResponse, ConfirmRequest, ConfirmResponse,
     LinkRequest, TurnCall, TurnResult, UnlinkRequest, UserRef,
 )
-from app.security import authorize, widget_config
+from app.security import authorize, validate_tenants, widget_config
 from app.services import pending, turns
 from app.services.turns import owner_of
 from app.subagent import registry
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("assistant")
+
+validate_tenants()   # tenants.json ตั้งผิด = เปิดเซิร์ฟเวอร์ไม่ขึ้น พร้อมบอกว่าผิดตรงไหน
 
 app = FastAPI(title="AI Assistant (Plug-in)", version="0.4.0")
 

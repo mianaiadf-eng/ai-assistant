@@ -6,10 +6,12 @@
  * - data-tenant : client id (ระบบที่ฝัง widget)
  * - data-key    : public key ของ client (ฝังในหน้าเว็บได้ ใช้ได้เฉพาะ client นี้และเว็บที่อนุญาต)
  *
- * ตัวตนผู้ใช้:
- * - client ตั้งค่า widget.token (เช่น cookie ของระบบหลัก) -> ใช้ session ที่ผู้ใช้ล็อกอินอยู่แล้ว
- *   ปุ่มแชตแสดงเฉพาะตอนล็อกอินระบบหลักอยู่ และ API ของระบบนี้ถูกเรียกจากหน้าเว็บนี้ (cookie ของผู้ใช้)
- * - ไม่ตั้งค่า -> widget สร้างรหัสผู้ใช้ชั่วคราวเอง
+ * ตัวตนผู้ใช้ (ตั้งใน tenants.json ของ client ไม่ต้องแก้ไฟล์นี้):
+ * - widget.token = ที่อยู่ของ token ในหน้าเว็บระบบหลัก (cookie / localStorage / sessionStorage / meta / global)
+ *   -> ใช้ session ที่ผู้ใช้ล็อกอินอยู่แล้ว ปุ่มแชตแสดงเฉพาะตอนล็อกอินระบบหลักอยู่
+ *   และ API ของระบบนี้ถูกเรียกจากหน้าเว็บนี้ (cookie ของผู้ใช้)
+ * - widget.request = วิธีแนบตัวตนตอนเรียก API นั้น (header ยืนยันตัวตน, CSRF, header เพิ่มเติม)
+ * - ไม่ตั้ง token -> widget สร้างรหัสผู้ใช้ชั่วคราวเอง
  * ระบบอื่น ๆ ผู้ใช้ผูกบัญชีทีละระบบผ่าน auth กลาง (ฟอร์มจะขึ้นเองเมื่อจำเป็น)
  *
  * แสดงสถานะแบบเรียลไทม์ผ่าน WebSocket hub (เช่น "ส่งให้ผู้ช่วยของ <ระบบ>", "กำลังอ่านข้อมูล ...")
@@ -50,7 +52,8 @@
     key: ds.key || load("key"),
     session: load("session"),
     busy: false,
-    hostToken: null,     // {from: "cookie", name: "..."} เมื่อใช้ session ของระบบหลัก
+    hostToken: null,     // {from, name, field?} เมื่อใช้ session ของระบบหลัก
+    hostReq: null,       // {auth: {header, prefix}|null, csrf: {from, name, header}|null, headers: {}}
     hostAgent: null,     // sub agent ของระบบที่ฝัง widget อยู่
     lastToken: "",
     ws: null,
@@ -78,8 +81,36 @@
     return "";
   }
 
+  // อ่านค่าตามทาง "a.b.c" ทีละชั้น (ไม่ใช้ eval)
+  function dig(obj, path) {
+    var parts = String(path).split(".");
+    for (var i = 0; i < parts.length && obj != null; i++) obj = obj[parts[i]];
+    return obj;
+  }
+
+  // อ่านค่าจากหน้าเว็บระบบหลักตามค่าตั้ง {from, name, field?} (ใช้กับ token และ CSRF)
+  function readSource(src) {
+    var v = "";
+    try {
+      if (src.from === "cookie") v = readCookie(src.name);
+      else if (src.from === "localStorage") v = localStorage.getItem(src.name);
+      else if (src.from === "sessionStorage") v = sessionStorage.getItem(src.name);
+      else if (src.from === "meta") {
+        var metas = document.getElementsByTagName("meta");
+        for (var i = 0; i < metas.length; i++) {
+          if (metas[i].getAttribute("name") === src.name) { v = metas[i].getAttribute("content"); break; }
+        }
+      } else if (src.from === "global") v = dig(window, src.name);
+      if (src.field) {                    // ค่าที่เก็บเป็น JSON เช่น localStorage "auth" = {"token": "..."}
+        if (typeof v === "string") v = JSON.parse(v);
+        v = dig(v, src.field);
+      }
+    } catch (e) { return ""; }
+    return typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
+  }
+
   function getToken() {
-    if (state.hostToken) return state.hostToken.from === "cookie" ? readCookie(state.hostToken.name) : "";
+    if (state.hostToken) return readSource(state.hostToken);
     var id = load("anon", true);
     if (!id) { id = randomId(); save("anon", id, true); }
     return id;
@@ -325,11 +356,17 @@
     var url = new URL(c.path, location.origin);
     Object.keys(c.query || {}).forEach(function (k) { url.searchParams.set(k, c.query[k]); });
     if (url.origin !== location.origin) return { status: 400, body: { message: "origin ไม่ถูกต้อง" } };
-    var opts = {
-      method: method,
-      credentials: "same-origin",
-      headers: { "Authorization": "Bearer " + getToken() },
-    };
+    var req = state.hostReq || {}, headers = {};
+    Object.keys(req.headers || {}).forEach(function (k) { headers[k] = req.headers[k]; });
+    if (req.auth) {                         // ไม่ตั้ง = ใช้ cookie ของหน้าเว็บอย่างเดียว
+      var tok = getToken();
+      if (tok) headers[req.auth.header] = (req.auth.prefix || "") + tok;
+    }
+    if (req.csrf) {
+      var csrf = readSource(req.csrf);
+      if (csrf) headers[req.csrf.header] = csrf;
+    }
+    var opts = { method: method, credentials: "same-origin", headers: headers };
     if (c.body !== null && c.body !== undefined && method !== "GET") {
       var formVal = function (v) {
         return typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
@@ -795,6 +832,7 @@
       if (r.ok) {
         var cfg = await r.json();
         state.hostToken = cfg.token || null;
+        state.hostReq = cfg.request || null;
         state.hostAgent = cfg.host_agent || null;
         if (cfg.title) root.querySelector(".head b").textContent = "ผู้ช่วย AI · " + cfg.title;
       }

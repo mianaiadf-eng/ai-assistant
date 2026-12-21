@@ -197,9 +197,41 @@ AGENT = SubAgent(
 | ช่อง | ความหมาย |
 |---|---|
 | `public_key` | key ที่ฝังใน widget ได้ ใช้ได้เฉพาะ client นี้ และเฉพาะ request จาก `allowed_origins` |
-| `widget.token` | ที่อยู่ของ token ผู้ใช้ในหน้าเว็บ ถ้าไม่ตั้ง widget จะสร้างรหัสผู้ใช้ชั่วคราวเอง แล้วให้ผูกบัญชีทีละระบบ |
+| `widget.token` | ที่อยู่ของ token/ตัวตนผู้ใช้ในหน้าเว็บ `{"from", "name", "field"?}` ถ้าไม่ตั้ง widget จะสร้างรหัสผู้ใช้ชั่วคราวเอง แล้วให้ผูกบัญชีทีละระบบ |
+| `widget.request` | วิธีแนบตัวตนตอน widget เรียก API ของระบบที่ฝังอยู่ (ไม่ตั้ง = `Authorization: Bearer <token>`) ดูตารางด้านล่าง |
 | `host_agent` | sub agent ของระบบที่ฝัง widget (ใช้ session ของหน้าเว็บ ไม่ต้องผูกบัญชี) |
 | `agents` | sub agent ที่ผู้ใช้ของ client นี้สั่งงานได้ (ไม่ใส่ = ทุกตัว) |
+
+**ตัวตนและการเรียก API ของระบบที่ฝัง widget** แต่ละระบบเก็บ session ต่างกัน จึงตั้งใน `tenants.json` ไม่ต้องแก้ `widget.js`
+(เซิร์ฟเวอร์ตรวจค่าตอนเปิด ถ้าตั้งผิดจะเปิดไม่ขึ้นและบอกว่าผิดที่ client ไหน)
+
+| ช่อง | ค่าที่ใช้ได้ |
+|---|---|
+| `token.from` | `cookie` · `localStorage` · `sessionStorage` · `meta` (`<meta name=...>`) · `global` (ตัวแปรใน `window` เช่น `App.user.token`) |
+| `token.field` | ถ้าค่าที่เก็บเป็น JSON ให้ระบุช่อง เช่น `user.token` |
+| `request.auth` | `"bearer"` (ค่าเริ่มต้นเมื่อมี token) · `"none"` (ใช้ cookie ของหน้าเว็บอย่างเดียว) · `{"header": "X-Auth-Token", "prefix": ""}` |
+| `request.csrf` | `{"from": "cookie" หรือ "meta", "name": "...", "header": "..."}` อ่านใหม่ทุกครั้งที่เรียก |
+| `request.headers` | header คงที่เพิ่มเติม เช่น `{"X-Requested-With": "XMLHttpRequest"}` (ตั้ง `Cookie` `Origin` `Content-Type` ฯลฯ ไม่ได้) |
+
+```json
+"widget": {"token": {"from": "cookie", "name": "accessToken"}}
+```
+```json
+"widget": {
+  "token": {"from": "meta", "name": "csrf-token"},
+  "request": {"auth": "none",
+              "csrf": {"from": "cookie", "name": "XSRF-TOKEN", "header": "X-XSRF-TOKEN"},
+              "headers": {"X-Requested-With": "XMLHttpRequest"}}
+}
+```
+```json
+"widget": {
+  "token": {"from": "localStorage", "name": "auth", "field": "user.token"},
+  "request": {"auth": {"header": "X-Auth-Token"}}
+}
+```
+ตัวอย่างแรกคือแบบเดิม (token ใน cookie ส่งเป็น Bearer) ตัวอย่างที่สองคือระบบที่ใช้ session cookie แบบ httpOnly กับ CSRF
+(ใช้ค่าที่อ่านได้และเปลี่ยนตามการล็อกอินเป็นตัวตนผู้ใช้) ตัวอย่างที่สามคือ token ที่เก็บเป็น JSON ใน localStorage
 
 **4. ฝัง widget ในหน้าเว็บ**
 
