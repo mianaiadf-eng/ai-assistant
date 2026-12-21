@@ -18,8 +18,8 @@ import re
 from datetime import datetime
 
 from app.core.thai import now_line, thai_datetime
-from app.errors import NotSupported, UpstreamError
-from app.openapi.catalog import describe_result, result_text, to_utc
+from app.errors import NotSupported, TargetNotFound, UpstreamError
+from app.openapi.catalog import describe_result, item_name, result_text, to_utc
 from app.schemas import PendingAction
 from app.services import pending
 from app.subagent.base import AgentCtx, SubAgent
@@ -134,6 +134,17 @@ def _fail_detail(e: Exception) -> str:
     return str(e) if isinstance(e, (UpstreamError, NotSupported)) else "เกิดข้อผิดพลาด"
 
 
+def _wrong_id(ids: list[str]) -> str:
+    return (f"ไม่พบรายการตาม id ที่ส่งไป ({', '.join(ids)}) มักเกิดจากหยิบ id ของสิ่งอื่น "
+            "เช่น id ผู้ใช้ ผู้จัดการ หรือความสัมพันธ์ (ช่องที่ลงท้ายด้วย Id) แทนช่อง id ของรายการนั้นเอง "
+            "ให้แก้ id แล้วเรียกใหม่ อย่าเพิ่งบอกผู้ใช้ว่าไม่พบ")
+
+
+def _path_ids(action, args: dict) -> list[str]:
+    return [str(args[p.name]) for p in action.params
+            if p.location == "path" and args.get(p.name) not in (None, "")]
+
+
 def _is_id_param(name: str) -> bool:
     return name == "id" or name.endswith(("Id", "Ids", "_id", "_ids"))
 
@@ -143,13 +154,16 @@ class SubAgentToolset:
     no_pending_reply = "ขออภัย ยังไม่ได้เตรียมรายการให้ยืนยัน กรุณาสั่งใหม่อีกครั้ง"
     false_success_reply = "ขออภัย ยังไม่ได้ทำรายการนี้ กรุณาสั่งใหม่อีกครั้งโดยระบุให้ชัดเจน"
 
-    def __init__(self, agent: SubAgent, seen_ids: set[str] | None = None):
+    def __init__(self, agent: SubAgent, seen_ids: set[str] | None = None,
+                 named: dict[str, set[str]] | None = None):
         self.agent = agent
         self.catalog = agent.catalog
         self.max_rounds = agent.max_rounds
         self.described: set[str] = set()
         # id ที่เคยเห็นในผลการอ่าน (ส่งต่อข้ามข้อความใน session เดียวกันได้)
         self.seen_ids: set[str] = seen_ids if seen_ids is not None else set()
+        # ชื่อรายการ -> id ของรายการนั้น (จากช่อง id ของ object ที่มีชื่อ) ใช้บอกโมเดลเมื่อหยิบ id ผิด
+        self.named: dict[str, set[str]] = named if named is not None else {}
 
         tools = [{"name": f.name, "description": f.description, "input_schema": f.input_schema}
                  for f in agent.functions.values()]
@@ -316,7 +330,8 @@ class SubAgentToolset:
         if unseen:
             return (f"id เหล่านี้ไม่ได้มาจากผลการอ่านข้อมูล: {unseen} ห้ามเดา id "
                     "ให้เรียก action ระดับ read เพื่อหา id จริงก่อน "
-                    "(ถ้ายังไม่รู้ id ใดเลย ให้เริ่มจาก action ที่ไม่มีพารามิเตอร์ใน path)"), True
+                    "(ถ้ายังไม่รู้ id ใดเลย ให้เริ่มจาก action ที่ไม่มีพารามิเตอร์ใน path)"
+                    + self._id_hint(ctx.user_msg)), True
 
         label, request = _label(action), _request_text(cat, action, call_args)
         if action.risk == "read":
@@ -329,7 +344,10 @@ class SubAgentToolset:
             if status >= 400:
                 await ctx.record(action.id, label, "read", "failed", request=request,
                                  detail=f"ระบบตอบรหัส {status}")
-                return f"ระบบตอบ {status}: {result_text(data)}", True
+                text = f"ระบบตอบ {status}: {result_text(data)}"
+                if status == 404 and _path_ids(action, call_args):
+                    text += " " + _wrong_id(_path_ids(action, call_args)) + self._id_hint(ctx.user_msg)
+                return text, True
             self._remember_ids(data)
             ui = await ctx.show(action.id, call_args, data, "read")
             await ctx.record(action.id, label, "read", "read", target=describe_result(data),
@@ -339,8 +357,12 @@ class SubAgentToolset:
         if ctx.pending is not None:
             return "มีงานรอยืนยันอยู่แล้ว ให้ทำทีละอย่าง", True
         await ctx.emit("กำลังเตรียมรายการให้ยืนยัน")
-        target = await cat.target_name(action, call_args, ctx)
-        container = await cat.container_name(action, call_args, ctx)
+        try:
+            target = await cat.target_name(action, call_args, ctx)
+            container = await cat.container_name(action, call_args, ctx)
+        except TargetNotFound as e:
+            await ctx.record(action.id, label, action.risk, "failed", request=request, detail=str(e))
+            return _wrong_id(_path_ids(action, call_args)) + self._id_hint(ctx.user_msg), True
         summary = self._summary(action, call_args, target, container)
         mismatch = bool(target) and not _mentions(ctx.user_msg, target)
         if mismatch:
@@ -371,8 +393,21 @@ class SubAgentToolset:
                        if str(x).strip() and str(x).strip() not in self.seen_ids]
         return unseen
 
+    def _id_hint(self, user_msg: str) -> str:
+        """id ที่ถูกต้องของรายการที่ผู้ใช้เอ่ยชื่อ (จากผลการอ่าน) ให้โมเดลแก้ตัวได้เอง"""
+        hits = [(n, ids) for n, ids in self.named.items()
+                if len(_norm(n)) >= 2 and _mentions(user_msg, n)]
+        if not hits:
+            return ""
+        hits.sort(key=lambda h: -len(_norm(h[0])))          # ชื่อยาวสุด = ตรงที่สุด
+        parts = [f"“{_short(n, 60)}” id={', '.join(sorted(ids)[:3])}" for n, ids in hits[:3]]
+        return " — รายการที่ชื่อตรงกับที่ผู้ใช้พิมพ์ (ใช้ค่าในช่อง id ของรายการนั้น): " + "; ".join(parts)
+
     def _remember_ids(self, data) -> None:
         if isinstance(data, dict):
+            own, name = data.get("id"), item_name(data)
+            if name and isinstance(own, (str, int)) and not isinstance(own, bool):
+                self.named.setdefault(name, set()).add(str(own))
             for k, v in data.items():
                 if _is_id_param(k) and isinstance(v, (str, int)):
                     self.seen_ids.add(str(v))

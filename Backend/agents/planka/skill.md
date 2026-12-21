@@ -6,6 +6,8 @@
 
 ## เริ่มอ่านจากตรงไหน
 - `getProjects` (GET /projects) คืนรายการโปรเจกต์ และบอร์ดทั้งหมดอยู่ใน `included.boards`
+  - id ของโปรเจกต์คือช่อง `id` ของรายการใน `items` เท่านั้น ห้ามใช้ `ownerProjectManagerId`
+    หรือ id ใน `included.projectManagers` (เป็น id ของผู้จัดการ ใช้แล้ว Planka จะตอบ 404)
 - `getBoard` (GET /boards/{id}) คืนลิสต์ การ์ด และป้ายกำกับทั้งหมดของบอร์ดในครั้งเดียว
 - จะหาการ์ดตามชื่อ ให้อ่าน getProjects → getBoard ของบอร์ดที่เกี่ยวข้อง แล้วหาในผลลัพธ์
 

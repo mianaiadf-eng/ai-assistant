@@ -134,3 +134,53 @@ def test_describe_result_is_generic():
     assert describe_result({"count": 0}) == "0 รายการ"
     assert describe_result({"item": {"id": 1}}) is None
     assert describe_result("ok") is None
+
+
+# ------------------------------------------------ โมเดลหยิบ id ผิดช่อง (เหตุการณ์จริงกับ Planka)
+# ผลการอ่านมี id หลายชนิดหน้าตาคล้ายกัน เช่น id โปรเจกต์ กับ ownerProjectManagerId
+# โมเดลใช้ id ผู้จัดการแทน id โปรเจกต์ -> ระบบตอบ 404 แล้วโมเดลไปบอกผู้ใช้ว่า "ไม่พบ"
+
+READ_RESULT = {
+    "items": [{"id": "c1", "name": "ทดลองสร้าง17/12", "ownerManagerId": "m1"}],
+    "included": {"managers": [{"id": "m1", "userId": "u1"}]},
+}
+
+
+def test_wrong_kind_of_id_on_delete_tells_model_the_right_id():
+    async def main():
+        reqs = []
+        ts, agent = toolset(reqs)
+        ts._remember_ids(READ_RESULT)                     # เหมือนอ่าน getProjects มาแล้ว
+        ctx = Ctx("t1", "tok", "ลบการ์ด ทดลองสร้าง17/12", agent=agent)
+        bridge.use(FakeBridge(ctx.owner))
+        text, err = await ts.run("call_action", {"action_id": "deleteCard", "args": {"id": "m1"}}, ctx)
+        assert err and ctx.pending is None
+        assert "m1" in text and "“ทดลองสร้าง17/12” id=c1" in text
+        assert "อย่าเพิ่งบอกผู้ใช้ว่าไม่พบ" in text
+        assert ("DELETE", "/api/cards/m1") not in reqs
+        assert ctx.actions[-1].phase == "failed"
+
+        # แก้ id แล้วเรียกใหม่ -> ได้กล่องยืนยันตามปกติ
+        text, err = await ts.run("call_action", {"action_id": "deleteCard", "args": {"id": "c1"}}, ctx)
+        assert not err and ctx.pending is not None
+    asyncio.run(main())
+
+
+def test_read_404_and_unseen_id_also_get_the_hint():
+    async def main():
+        ts, agent = toolset([])
+        ts._remember_ids(READ_RESULT)
+        ctx = Ctx("t1", "tok", "ดูการ์ด ทดลองสร้าง17/12", agent=agent)
+        bridge.use(FakeBridge(ctx.owner))
+        text, err = await ts.run("call_action", {"action_id": "getCard", "args": {"id": "m1"}}, ctx)
+        assert err and "id=c1" in text
+        # id ยาวที่โมเดลคัดลอกผิดหลัก -> ไม่เคยเห็น -> บอก id ที่ถูกด้วย
+        text, err = await ts.run("call_action", {"action_id": "getCard", "args": {"id": "c2"}}, ctx)
+        assert err and "ไม่ได้มาจากผลการอ่าน" in text and "id=c1" in text
+    asyncio.run(main())
+
+
+def test_no_hint_when_user_names_nothing_known():
+    ts, _ = toolset([])
+    ts._remember_ids(READ_RESULT)
+    assert ts._id_hint("ลบทุกอย่าง") == ""

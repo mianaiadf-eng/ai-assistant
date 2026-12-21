@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 from app.core.thai import TZ, normalize_dt, thai_datetime
-from app.errors import UpstreamError
+from app.errors import TargetNotFound, UpstreamError
 from app.openapi.search import ActionIndex
 from app.openapi.spec import Action, build_actions, server_base_path
 
@@ -189,14 +189,14 @@ class Catalog:
             return None
         status, data = await self.call(getter, path_args, ctx)
         if status == 404:
-            raise UpstreamError("ไม่พบรายการที่ระบุ (id ไม่ถูกต้องหรือถูกลบไปแล้ว)")
+            raise TargetNotFound("ไม่พบรายการที่ระบุ (id ไม่ถูกต้องหรือถูกลบไปแล้ว)")
         if status >= 400 or not isinstance(data, dict):
             return None
         item = data.get("item", data)
-        return _name_of(item) if isinstance(item, dict) else None
+        return item_name(item) if isinstance(item, dict) else None
 
 
-def _name_of(item: dict) -> str | None:
+def item_name(item: dict) -> str | None:
     for k in _NAME_KEYS:
         if isinstance(item.get(k), str) and item[k].strip():
             return item[k].strip()
@@ -212,7 +212,7 @@ def describe_result(data) -> str | None:
         return None
     item = data.get("item", data)
     if isinstance(item, dict):
-        name = _name_of(item)
+        name = item_name(item)
         if name:
             return name
     for k in ("items", "data", "results"):

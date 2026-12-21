@@ -32,6 +32,7 @@ class _Session:
         self.history: list[dict] = []
         self.last_agent: str | None = None
         self.seen_ids: dict[str, set[str]] = {}   # ต่อ sub agent: id ที่เคยอ่านเจอ (กันโมเดลเดา id)
+        self.named: dict[str, dict[str, set[str]]] = {}   # ต่อ sub agent: ชื่อรายการ -> id ของมัน
 
 
 _sessions: dict[str, _Session] = {}
@@ -88,9 +89,11 @@ async def chat(tenant_id: str, user_token: str, message: str,
             reply=f"งานนี้ต้องใช้ระบบ “{agent.title}” ซึ่งคุณยังไม่ได้ผูกบัญชีกับผู้ช่วย กรุณา{how} แล้วสั่งใหม่อีกครั้ง")
 
     seen = sess.seen_ids.setdefault(agent.name, set())
+    named = sess.named.setdefault(agent.name, {})
     if len(seen) > MAX_SEEN_IDS:
         seen.clear()
-    toolset = SubAgentToolset(agent, seen)
+        named.clear()
+    toolset = SubAgentToolset(agent, seen, named)
 
     reply = await llm.run_tools(sess.history, message, toolset, ctx)
     if not reply:
