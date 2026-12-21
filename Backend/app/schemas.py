@@ -12,6 +12,21 @@ class PendingAction(BaseModel):
     expires_in: int = 300     # วินาที
 
 
+class ActionStep(BaseModel):
+    """หนึ่งขั้นที่ผู้ช่วยทำกับระบบจริง แสดงเป็นรายการ action ในแชต (สร้างจากโค้ด ไม่ใช่โมเดล)
+    phase: read = อ่านข้อมูลแล้ว, pending = รอผู้ใช้ยืนยัน, done = ทำรายการแล้ว, failed = ระบบปฏิเสธ/เรียกไม่สำเร็จ"""
+    agent: str
+    agent_title: str
+    action: str                   # action id (openapi) หรือชื่อ native function
+    label: str                    # ชื่อที่ผู้ใช้อ่านเข้าใจ
+    risk: str                     # read | write | destructive
+    phase: str                    # read | pending | done | failed
+    target: str | None = None     # รายการที่เกี่ยวข้อง เช่น ชื่อรายการ หรือ "5 รายการ"
+    request: str | None = None    # เช่น "GET /api/tickets/1" (เฉพาะ openapi)
+    detail: str | None = None     # เหตุผลเมื่อ failed
+    ui: list[dict] = []           # ขั้นตอนบนหน้าจอของขั้นนี้ (เฉพาะระบบที่ฝัง widget) widget ใช้กดดูซ้ำ
+
+
 class AgentInfo(BaseModel):
     name: str
     title: str
@@ -36,6 +51,7 @@ class ChatResponse(BaseModel):
     agent_title: str | None = None
     pending_action: PendingAction | None = None
     link_required: AgentInfo | None = None   # ต้องผูกบัญชีระบบนี้ก่อน
+    actions: list[ActionStep] = []           # สิ่งที่ผู้ช่วยทำกับระบบระหว่างตอบข้อความนี้ ตามลำดับ
 
 
 class LinkRequest(BaseModel):
@@ -75,6 +91,7 @@ class TurnResult(BaseModel):
 class ConfirmResponse(BaseModel):
     message: str
     agent: str | None = None
+    actions: list[ActionStep] = []
 
 
 class TurnCall(BaseModel):

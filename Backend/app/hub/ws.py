@@ -18,6 +18,8 @@
                                                       ขอให้หน้าเว็บเรียก API ระบบที่ฝัง widget (cookie ของผู้ใช้)
   {"type":"ui", "agent", "phase", "steps":[...]}      พาผู้ใช้ไปดูบนหน้าจอ (navigate / highlight)
                                                       phase = read | pending | done ดู app/subagent/base.py
+  {"type":"action", ...ActionStep}                    หนึ่งขั้นที่ทำกับระบบจริง (read / pending / done / failed)
+                                                      widget แสดงเป็นรายการ action ในแชต ดู app/schemas.py
   {"type":"reply", ...ChatResponse}  {"type":"confirmed"|"cancelled"|"linked"|"unlinked", ...}
   {"type":"stopped", "stopped"}                      ตอบ stop (false = งานนั้นเสร็จไปก่อนแล้ว)
   {"type":"error", "status", "detail"}

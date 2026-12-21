@@ -85,6 +85,7 @@ AGENT = SubAgent(
     functions=[
         NativeFunction(
             name="get_exams",
+            label="ดูตารางสอบ",
             description="ดึงตารางสอบของนักศึกษา ระบุช่วงวันที่ได้ ถ้าไม่ระบุจะได้ทั้งหมด",
             input_schema={
                 "type": "object",
@@ -99,6 +100,7 @@ AGENT = SubAgent(
         ),
         NativeFunction(
             name="request_makeup_exam",
+            label="ยื่นคำร้องขอสอบซ่อม",
             description="ยื่นคำร้องขอสอบซ่อม ต้องรู้ชื่อวิชาและเหตุผล ระบบจะให้ผู้ใช้กดยืนยันก่อนยื่นจริง",
             input_schema={
                 "type": "object",

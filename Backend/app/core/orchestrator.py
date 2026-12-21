@@ -107,7 +107,7 @@ async def chat(tenant_id: str, user_token: str, message: str,
                                     {"role": "assistant", "content": reply}])[-MAX_HISTORY:]
     sess.last_agent = agent.name
     return ChatResponse(session_id=session_id, reply=reply, agent=agent.name,
-                        agent_title=agent.title, pending_action=ctx.pending)
+                        agent_title=agent.title, pending_action=ctx.pending, actions=ctx.actions)
 
 
 async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
@@ -119,7 +119,7 @@ async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
     message = await execute_confirmed(agent, rec, ctx)
     log.info("CONFIRMED agent=%s tool=%s risk=%s tenant=%s args=%s",
              rec.agent, rec.tool, rec.risk, rec.tenant_id, rec.args)  # ไม่ log token
-    return ConfirmResponse(message=message, agent=agent.name)
+    return ConfirmResponse(message=message, agent=agent.name, actions=ctx.actions)
 
 
 async def link(tenant_id: str, user_token: str, agent_name: str, username: str, password: str) -> AgentInfo:

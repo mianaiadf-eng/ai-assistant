@@ -20,7 +20,7 @@ import httpx
 
 from app.config import BASE_DIR, HTTP_TIMEOUT
 from app.errors import NotSupported, UpstreamError
-from app.schemas import PendingAction
+from app.schemas import ActionStep, PendingAction
 from app.services import bridge
 
 log = logging.getLogger("assistant")
@@ -33,13 +33,15 @@ class NativeFunction:
     """ฟังก์ชันที่เขียนด้วยโค้ด
     run(ctx, args) คืน str หรือข้อมูลที่แปลงเป็น JSON ได้
     risk = write/destructive: ไม่ถูกเรียกระหว่างแชต จะถูกเรียกหลังผู้ใช้กดยืนยันเท่านั้น
-    summarize(args): ข้อความในกล่องยืนยัน (สร้างจากโค้ด ห้ามใช้ข้อความจากโมเดล)"""
+    summarize(args): ข้อความในกล่องยืนยัน (สร้างจากโค้ด ห้ามใช้ข้อความจากโมเดล)
+    label: ชื่อสั้นที่ผู้ใช้อ่านเข้าใจ แสดงในรายการ action ของแชต (ไม่ใส่ = ใช้ name)"""
     name: str
     description: str
     input_schema: dict
     run: Callable[["AgentCtx", dict], Awaitable[Any]]
     risk: str = "read"
     summarize: Callable[[dict], str] | None = None
+    label: str | None = None
 
     def __post_init__(self):
         if self.risk not in RISK_LEVELS:
@@ -198,6 +200,8 @@ class AgentCtx:
     # True = ระบบนี้คือระบบที่ฝัง widget อยู่ จึงพาผู้ใช้ไปดูบนหน้าจอได้ (ระบบอื่นไม่ได้เปิดอยู่ในหน้านี้)
     is_host: bool = False
     pending: PendingAction | None = None
+    # สิ่งที่ทำกับระบบในงานนี้ตามลำดับ (ส่งกลับใน ChatResponse/ConfirmResponse.actions)
+    actions: list[ActionStep] = field(default_factory=list)
 
     async def http(self, method: str, path: str, query: dict | None = None, body=None,
                    body_format: str = "json") -> tuple[int, object]:
@@ -213,20 +217,34 @@ class AgentCtx:
         """แสดงสถานะที่หน้าเว็บแบบเรียลไทม์ (ผ่าน WebSocket hub)"""
         await bridge.emit(self.owner, {"type": "status", "agent": self.agent.name, "text": text})
 
-    async def show(self, action: str, args: dict, result: Any, phase: str, risk: str = "read") -> None:
+    async def show(self, action: str, args: dict, result: Any, phase: str,
+                   risk: str = "read") -> list[dict]:
         """พาผู้ใช้ไปดูบนหน้าจอของระบบที่ฝัง widget (เปลี่ยนหน้า / ไฮไลต์) ตาม hook ui ของ agent
-        phase: read = หลังอ่านข้อมูล, pending = ตอนรอยืนยัน, done = หลังทำรายการเสร็จ"""
+        phase: read = หลังอ่านข้อมูล, pending = ตอนรอยืนยัน, done = หลังทำรายการเสร็จ
+        คืนขั้นตอนที่ส่งไป (ใช้แนบกับรายการ action ให้ผู้ใช้กดดูซ้ำได้)"""
         if not self.is_host:
-            return
+            return []
         steps = self.agent.ui_steps(action, args, result, phase)
         if not steps:
-            return
+            return []
         if phase == "pending" and risk == "destructive":
             for s in steps:
                 if s["do"] == "highlight":
                     s.setdefault("tone", "danger")
         await bridge.emit(self.owner, {"type": "ui", "agent": self.agent.name, "phase": phase,
                                        "steps": steps})
+        return steps
+
+    async def record(self, action: str, label: str, risk: str, phase: str, *,
+                     target: str | None = None, request: str | None = None,
+                     detail: str | None = None, ui: list[dict] | None = None) -> ActionStep:
+        """บันทึกหนึ่งขั้นที่ทำกับระบบ และส่งไปแสดงในรายการ action ของแชตทันที (ข้อความ "action")"""
+        step = ActionStep(agent=self.agent.name, agent_title=self.agent.title, action=action,
+                          label=label or action, risk=risk, phase=phase, target=target,
+                          request=request, detail=detail, ui=ui or [])
+        self.actions.append(step)
+        await bridge.emit(self.owner, {"type": "action", **step.model_dump()})
+        return step
 
 
 # ---------------------------------------------------------------- ขั้นตอนบนหน้าจอ (ui)

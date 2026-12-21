@@ -13,6 +13,8 @@
  * ระบบอื่น ๆ ผู้ใช้ผูกบัญชีทีละระบบผ่าน auth กลาง (ฟอร์มจะขึ้นเองเมื่อจำเป็น)
  *
  * แสดงสถานะแบบเรียลไทม์ผ่าน WebSocket hub (เช่น "ส่งให้ผู้ช่วยของ <ระบบ>", "กำลังอ่านข้อมูล ...")
+ * รายการ action (ข้อความ "action"): ทุกครั้งที่ผู้ช่วยแตะระบบจริง จะมีบรรทัดค้างไว้ในแชต บอกระบบ สิ่งที่ทำ
+ *   รายการที่เกี่ยวข้อง และ endpoint ที่เรียก ถ้าเป็นระบบที่ฝัง widget กด "ดูบนหน้าจอ" เพื่อชี้ตำแหน่งซ้ำได้
  * พาผู้ใช้ไปดูบนหน้าจอ (ข้อความ "ui" จากเซิร์ฟเวอร์): เปลี่ยนหน้าแบบ SPA, เลื่อนไปหา + ไฮไลต์ + เคอร์เซอร์ชี้
  * - หน้าเว็บที่มี router ของตัวเอง: ฟัง "ai-assistant:navigate" แล้วเรียก event.preventDefault() เพื่อเปลี่ยนหน้าเอง
  * ใช้ Shadow DOM เพื่อไม่ให้ style ชนกับหน้าเว็บที่ฝัง
@@ -57,11 +59,12 @@
     seq: 0,
     waiting: {},         // req_id -> {resolve, reject}
     status: null,        // แถบสถานะของงานที่กำลังทำ
+    trail: null,         // รายการ action ของงานที่กำลังทำ
     chatReq: null,       // req_id ของแชตที่กำลังทำ (ใช้ตอนกดยกเลิก)
     sentAt: 0,
     agents: [],
-    uiDone: 0,
-    greeting: null,      // ข้อความต้อนรับ (แทนด้วยตัวอย่างคำสั่งเมื่อรู้รายชื่อระบบ)           // จำนวนครั้งที่เซิร์ฟเวอร์พาไปดูผลหลังทำรายการ (มี = ไม่ต้องแสดงปุ่มรีเฟรช)
+    uiDone: 0,           // จำนวนครั้งที่เซิร์ฟเวอร์พาไปดูผลหลังทำรายการ (มี = ไม่ต้องแสดงปุ่มรีเฟรช)
+    greeting: null,      // ข้อความต้อนรับ (แทนด้วยตัวอย่างคำสั่งเมื่อรู้รายชื่อระบบ)
   };
 
   function readCookie(name) {
@@ -127,6 +130,16 @@
     '.keyform{padding:18px;display:flex;flex-direction:column;gap:10px;font-size:14px}' +
     '.keyform label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#5d6963}' +
     '.keyform input{border:1px solid #d9dfdb;border-radius:8px;padding:8px;font-size:14px}' +
+    '.trail{flex-shrink:0;align-self:flex-start;max-width:92%;border-left:2px solid #c9d2cd;padding:1px 0 1px 10px;' +
+    'display:flex;flex-direction:column;gap:5px;font-size:12.5px;line-height:1.45;color:#3c4742}' +
+    '.card .trail{align-self:stretch;max-width:none}' +
+    '.step{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px}' +
+    '.badge{border-radius:999px;padding:0 7px;font-size:11px;font-weight:600;background:#e7ebe8;color:#3c4742;white-space:nowrap}' +
+    '.badge.pending{background:#f5e9cf;color:#7a520b}.badge.done{background:#dcefe7;color:#17584b}' +
+    '.badge.failed,.badge.pending.destructive{background:#f8e3e1;color:#a8352d}' +
+    '.step .where{font-weight:600;color:#1d2421}' +
+    '.step .req{flex-basis:100%;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#6b7771;word-break:break-all}' +
+    '.step .look{border:0;background:none;padding:0;color:#1f6b5c;text-decoration:underline;cursor:pointer;font-size:12px}' +
     '.dots::after{content:"";animation:d 1.2s steps(4) infinite}@keyframes d{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}' +
     '.spot{position:fixed;pointer-events:none;border:3px solid #2fa37f;border-radius:10px;' +
     'box-shadow:0 0 0 4px rgba(47,163,127,.28),0 0 0 100vmax rgba(10,20,16,.16)}' +
@@ -282,6 +295,10 @@
       if (state.status) state.status.innerHTML = '<span class="dots">' + esc(m.text) + "</span>";
       return;
     }
+    if (m.type === "action") {
+      if (state.trail) addStep(state.trail, m);
+      return;
+    }
     if (m.type === "ui") {
       if (m.phase === "done") state.uiDone++;
       runUi(m.steps, m.phase);
@@ -391,9 +408,74 @@
     p.addEventListener("keydown", function (e) { if (e.key === "Enter") submit(); });
   }
 
+  // ------------------------------------------------------- รายการ action ในแชต
+  // ข้อมูลทุกช่องมาจากโค้ดฝั่งเซิร์ฟเวอร์ (ActionStep) ไม่ใช่ข้อความจากโมเดล ใส่ด้วย textContent เสมอ
+  var PHASE_TH = { read: "อ่าน", pending: "รอยืนยัน", done: "ทำแล้ว", failed: "ไม่สำเร็จ" };
+
+  function newTrail(parent, before) {
+    var t = document.createElement("div");
+    t.className = "trail";
+    t.hidden = true;
+    t.setAttribute("role", "list");
+    t.setAttribute("aria-label", "สิ่งที่ผู้ช่วยทำกับระบบ");
+    parent.insertBefore(t, before || null);
+    return t;
+  }
+
+  function span(cls, text) {
+    var e = document.createElement("span");
+    e.className = cls;
+    e.textContent = text;
+    return e;
+  }
+
+  function addStep(trail, s) {
+    var row = document.createElement("div");
+    row.className = "step";
+    row.setAttribute("role", "listitem");
+    var destructive = s.risk === "destructive";
+    var badge = PHASE_TH[s.phase] || s.phase;
+    if (destructive && s.phase === "pending") badge = "รอยืนยันการลบ";
+    if (destructive && s.phase === "done") badge = "ลบแล้ว";
+    row.appendChild(span("badge " + s.phase + (destructive ? " destructive" : ""), badge));
+    row.appendChild(span("where", s.agent_title || s.agent || ""));
+    var what = "· " + (s.label || s.action || "");
+    if (s.target) what += " “" + s.target + "”";
+    if (s.detail) what += " — " + s.detail;
+    row.appendChild(span("what", what));
+    // ระบบที่ฝัง widget: กดเพื่อชี้ตำแหน่งบนหน้าจออีกครั้ง
+    if (Array.isArray(s.ui) && s.ui.length && s.phase !== "failed") {
+      var look = document.createElement("button");
+      look.type = "button";
+      look.className = "look";
+      look.textContent = "ดูบนหน้าจอ";
+      look.addEventListener("click", function () {
+        uiRun++;
+        clearSpot();
+        runUi(s.ui, s.phase === "pending" ? "pending" : "read");
+      });
+      row.appendChild(look);
+    }
+    if (s.request) row.appendChild(span("req", s.request));
+    trail.appendChild(row);
+    trail.hidden = false;
+    body.scrollTop = body.scrollHeight;
+  }
+
+  // คำตอบจากเซิร์ฟเวอร์มีรายการครบ (ใช้แทนสิ่งที่ได้ระหว่างทาง เผื่อมีเหตุการณ์ตกหล่น)
+  function fillTrail(trail, list) {
+    if (!trail) return;
+    if (Array.isArray(list)) {
+      trail.innerHTML = "";
+      list.forEach(function (s) { addStep(trail, s); });
+    }
+    if (!trail.childElementCount) trail.remove();
+  }
+
   // ----------------------------------------------------------------- chat
   async function send(text) {
     add("msg me", esc(text));
+    var trail = state.trail = newTrail(body);
     state.status = add("sys", '<span class="dots">กำลังคิด</span>');
     setBusy(true);
     try {
@@ -404,12 +486,14 @@
       var d = await job;
       if (d.type === "stopped") {
         state.status.remove();
+        fillTrail(trail);                         // เก็บสิ่งที่อ่านไปแล้วก่อนยกเลิกไว้ให้เห็น
         add("sys", "ยกเลิกคำสั่งแล้ว ไม่มีการเปลี่ยนแปลง");
         return;
       }
       state.session = d.session_id;
       save("session", state.session);
       state.status.remove();
+      fillTrail(trail, d.actions);
       var who = d.agent_title && state.agents.length > 1 ? '<div class="who">' + esc(d.agent_title) + "</div>" : "";
       add("msg bot", who + md(d.reply || ""));
       if (d.pending_action) renderConfirm(d.pending_action);
@@ -419,9 +503,11 @@
       }
     } catch (ex) {
       state.status.remove();
+      fillTrail(trail);
       add("err", esc(ex.message));
     } finally {
       state.status = null;
+      state.trail = null;
       state.chatReq = null;
       setBusy(false);
       $("input").focus();
@@ -455,16 +541,22 @@
     };
     ok.addEventListener("click", async function () {
       ok.disabled = cancel.disabled = true;
+      var trail = state.trail = newTrail(box, box.querySelector(".row"));
       state.status = add("sys", '<span class="dots">กำลังทำรายการ</span>');
       var shownBefore = state.uiDone;
       try {
         var d = await request({ type: "confirm", action_id: pa.id });
+        fillTrail(trail, d.actions);
         done("✓ " + d.message);
         // เซิร์ฟเวอร์พาไปดูผลแล้ว = หน้าจออัปเดตแล้ว ไม่ต้องรีเฟรช
         if ((d.agent || pa.agent) === state.hostAgent && state.uiDone === shownBefore) hostChanged(box, pa);
       }
-      catch (ex) { done("ทำไม่สำเร็จ: " + ex.message, true); }
-      finally { if (state.status) state.status.remove(); state.status = null; }
+      catch (ex) { fillTrail(trail); done("ทำไม่สำเร็จ: " + ex.message, true); }
+      finally {
+        if (state.status) state.status.remove();
+        state.status = null;
+        state.trail = null;
+      }
     });
     cancel.addEventListener("click", async function () {
       ok.disabled = cancel.disabled = true;
@@ -501,7 +593,7 @@
     save("transcript", "");
     body.innerHTML = html;
     // ปุ่มของกล่องยืนยันที่ค้างอยู่ใช้ต่อไม่ได้หลังโหลดหน้าใหม่
-    Array.prototype.forEach.call(body.querySelectorAll(".card .btn"), function (b) { b.remove(); });
+    Array.prototype.forEach.call(body.querySelectorAll(".card .btn, .step .look"), function (b) { b.remove(); });
     body.scrollTop = body.scrollHeight;
   }
 

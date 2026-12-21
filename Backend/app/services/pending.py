@@ -21,6 +21,7 @@ class PendingRecord:
     tenant_id: str
     owner: str
     expires_at: float
+    target: str | None = None   # ชื่อรายการที่จะแก้/ลบ (แสดงในรายการ action หลังทำเสร็จ)
 
 
 _store: dict[str, PendingRecord] = {}
@@ -33,13 +34,13 @@ def _purge() -> None:
 
 
 def create(agent: str, tool: str, args: dict, summary: str, risk: str,
-           tenant_id: str, owner: str) -> PendingRecord:
+           tenant_id: str, owner: str, target: str | None = None) -> PendingRecord:
     _purge()
     rec = PendingRecord(
         id=secrets.token_urlsafe(16), agent=agent,
         tool=tool, args=args, summary=summary, risk=risk,
         tenant_id=tenant_id, owner=owner,
-        expires_at=time.time() + TTL_SECONDS,
+        expires_at=time.time() + TTL_SECONDS, target=target,
     )
     _store[rec.id] = rec
     return rec

@@ -193,8 +193,31 @@ class Catalog:
         if status >= 400 or not isinstance(data, dict):
             return None
         item = data.get("item", data)
-        if isinstance(item, dict):
-            for k in _NAME_KEYS:
-                if isinstance(item.get(k), str) and item[k].strip():
-                    return item[k].strip()
+        return _name_of(item) if isinstance(item, dict) else None
+
+
+def _name_of(item: dict) -> str | None:
+    for k in _NAME_KEYS:
+        if isinstance(item.get(k), str) and item[k].strip():
+            return item[k].strip()
+    return None
+
+
+def describe_result(data) -> str | None:
+    """สรุปผลของ API สั้น ๆ สำหรับรายการ action ในแชต: ชื่อรายการ หรือจำนวนรายการ (ไม่ผูกกับระบบใด)
+    {"item": {"name": "x"}} -> "x", {"items": [...]} / [...] -> "3 รายการ", {"count": 3} -> "3 รายการ\""""
+    if isinstance(data, list):
+        return f"{len(data)} รายการ"
+    if not isinstance(data, dict):
         return None
+    item = data.get("item", data)
+    if isinstance(item, dict):
+        name = _name_of(item)
+        if name:
+            return name
+    for k in ("items", "data", "results"):
+        if isinstance(data.get(k), list):
+            return f"{len(data[k])} รายการ"
+    if isinstance(data.get("count"), int) and not isinstance(data.get("count"), bool):
+        return f"{data['count']} รายการ"
+    return None

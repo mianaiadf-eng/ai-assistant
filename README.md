@@ -46,6 +46,7 @@
    - ระบบอื่น: ใช้ token ที่ผู้ใช้ผูกไว้ ถ้ายังไม่ผูก widget จะแสดงฟอร์มล็อกอินระบบนั้นในแชต
 4. **sub agent วนเรียกเครื่องมือ** ภายใต้กฎความปลอดภัยของแกนกลาง
 5. **ตอบกลับ** พร้อมกล่องยืนยัน (ถ้ามีงานเขียน/ลบ) สถานะระหว่างทางแสดงแบบเรียลไทม์
+   และ**รายการ action** ค้างไว้ในแชต: ทุกครั้งที่ผู้ช่วยแตะระบบจริง ผู้ใช้เห็นว่าทำอะไร กับระบบไหน รายการไหน (ดูหัวข้อ "รายการ action ในแชต")
 6. **พาไปดูบนหน้าจอ** (เฉพาะระบบที่ฝัง widget) ระหว่างที่ AI อ่านข้อมูล ตอนรอยืนยัน และหลังทำเสร็จ
    หน้าเว็บจะเปลี่ยนไปหน้าที่เกี่ยวข้อง เลื่อนไปหา และไฮไลต์รายการพร้อมเคอร์เซอร์ชี้ (ดูหัวข้อ "พาไปดูบนหน้าจอ")
 
@@ -166,7 +167,7 @@ AGENT = SubAgent(
 
 | ค่า | ความหมาย |
 |---|---|
-| `functions` | native function: `run(ctx, args)` คืนข้อความหรือข้อมูล ถ้า `risk="write"`/`"destructive"` จะถูกเรียกหลังผู้ใช้กดยืนยันเท่านั้น และควรมี `summarize(args)` สำหรับกล่องยืนยัน |
+| `functions` | native function: `run(ctx, args)` คืนข้อความหรือข้อมูล ถ้า `risk="write"`/`"destructive"` จะถูกเรียกหลังผู้ใช้กดยืนยันเท่านั้น และควรมี `summarize(args)` สำหรับกล่องยืนยัน กับ `label` (ชื่อสั้นที่แสดงในรายการ action) |
 | `ctx.http(...)` | เรียก API ของระบบนี้ ถ้าเป็นระบบที่ฝัง widget จะเรียกผ่านหน้าเว็บของผู้ใช้ ถ้าไม่ใช่จะเรียกจากเซิร์ฟเวอร์ด้วย token จาก auth กลาง |
 | `policy.blocked_tags` / `blocked` | ซ่อน action ทั้งหมวด หรือทีละตัว |
 | `policy.risk` | ปรับระดับความเสี่ยงราย action |
@@ -205,6 +206,21 @@ AGENT = SubAgent(
 ```html
 <script src="https://assistant.example/widget.js" data-tenant="helpdesk-web" data-key="pk_ค่าสุ่ม" defer></script>
 ```
+
+### รายการ action ในแชต
+
+แกนกลางบันทึกเองทุกครั้งที่ sub agent แตะระบบจริง sub agent ไม่ต้องเขียนอะไรเพิ่ม (การค้นหรือดูรายละเอียด action ไม่นับ)
+widget แสดงเป็นบรรทัดค้างไว้ใต้ข้อความของผู้ใช้ และในกล่องยืนยันหลังกดยืนยัน
+
+| ช่อง (`ActionStep`) | ความหมาย |
+|---|---|
+| `phase` | `read` อ่านแล้ว · `pending` รอยืนยัน · `done` ทำแล้ว · `failed` ระบบปฏิเสธ/เรียกไม่สำเร็จ (`detail` บอกเหตุผล) |
+| `agent_title` · `label` | ระบบไหน ทำอะไร (`label` มาจาก `policy.labels` / summary ใน spec / `NativeFunction.label`) |
+| `target` | รายการที่เกี่ยวข้อง: ชื่อจากผลของ API (`name` `title` ...) หรือ "N รายการ" |
+| `request` | endpoint ที่เรียก เช่น `DELETE /api/tickets/1` (เฉพาะ openapi) |
+| `ui` | ขั้นตอนบนหน้าจอจาก hook `ui` ของ sub agent (เฉพาะระบบที่ฝัง widget) widget แสดงปุ่ม "ดูบนหน้าจอ" ให้ชี้ตำแหน่งซ้ำ |
+
+ระหว่างทำงานส่งทีละขั้นด้วยข้อความ `action` และคำตอบสุดท้ายมีรายการครบใน `actions` ของ `/chat` และ `/confirm`
 
 ### พาไปดูบนหน้าจอ (`ui`)
 
@@ -253,7 +269,7 @@ def ui(action, args, result, phase):
 | ทิศทาง | ข้อความ |
 |---|---|
 | widget → | `hello {user_token}`, `chat {message, session_id?}`, `stop {target}` (หยุดแชตที่กำลังทำ `target` = `req_id` ของ chat), `confirm`/`cancel {action_id}`, `link {agent, username, password}`, `unlink {agent}`, `call_result {call_id, status, body}` |
-| → widget | `ready {agents}`, `status {text, agent?}`, `call {call_id, method, path, query, body, format}`, `ui {agent, phase, steps}`, `reply`, `stopped {stopped}`, `confirmed`, `cancelled`, `linked`, `error {status, detail}` |
+| → widget | `ready {agents}`, `status {text, agent?}`, `call {call_id, method, path, query, body, format}`, `ui {agent, phase, steps}`, `action {...ActionStep}`, `reply`, `stopped {stopped}`, `confirmed`, `cancelled`, `linked`, `error {status, detail}` |
 
 ใส่ `req_id` ในข้อความได้ คำตอบจะมี `req_id` เดียวกัน
 
