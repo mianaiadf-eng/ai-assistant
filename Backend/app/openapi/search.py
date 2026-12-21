@@ -49,6 +49,8 @@ class ActionIndex:
         self.actions = actions
         self.hints = {**_TH_VERBS, **(synonyms or {})}
         self._docs = []
+        # คำกริยาที่ใช้ขึ้นต้นชื่อ action ในเอกสารนี้ (บางระบบใช้ listX แทน getX)
+        self._verbs = {(_words(a.id) or [""])[0] for a in actions.values()}
         for a in actions.values():
             ident = set(_words(a.id))
             strong = ident | set(_words(" ".join(a.tags))) | set(_words(a.path))
@@ -64,7 +66,8 @@ class ActionIndex:
         latin = [w for w in _words(q) if not ("฀" <= w[0] <= "๿")]
         terms = set(latin)
         if latin and latin[0] in _VERB_SYNONYMS:
-            terms.discard(latin[0])
+            if latin[0] not in self._verbs:      # เก็บคำเดิมไว้ถ้าเอกสารนี้ใช้เป็นกริยาจริง (listAccount)
+                terms.discard(latin[0])
             terms.add(_VERB_SYNONYMS[latin[0]])
         thai_q = "".join(w for w in _WORD.findall(query or "") if "฀" <= w[0] <= "๿")
         q_tri = _trigrams(thai_q)

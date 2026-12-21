@@ -78,6 +78,8 @@ class SubAgent:
         examples: tuple[str, ...] | list[str] = (),
         present: "PresentHook | None" = None,
         check: "CheckHook | None" = None,
+        adapt: "AdaptHook | None" = None,
+        summarize: "SummarizeHook | None" = None,
     ):
         self.name = name
         self.title = title
@@ -97,6 +99,10 @@ class SubAgent:
         self.present = present
         # ตรวจเงื่อนไขของระบบก่อนสร้างกล่องยืนยัน (ด้วยโค้ด ไม่ให้โมเดลตัดสินเอง) คืนเหตุผลถ้ายังทำไม่ได้
         self.check = check
+        # แปลงผล API ดิบให้อยู่ในรูปที่แกนกลางเข้าใจ (เช่น ใส่ name ให้รายการที่ระบบไม่มีช่องชื่อ)
+        self.adapt = adapt
+        # รายละเอียดในกล่องยืนยันของ openapi action (ข้อความจากโค้ด แทนการแสดงพารามิเตอร์ดิบ)
+        self.summarize = summarize
         # ตัวอย่างคำสั่งที่ widget แสดงให้ผู้ใช้ลองพิมพ์ (แกนกลางไม่รู้ว่าแต่ละระบบทำอะไรได้)
         self.examples = tuple(examples)
         self.folder: Path = BASE_DIR      # registry ตั้งค่าให้
@@ -128,6 +134,28 @@ class SubAgent:
         except Exception:
             log.exception("present hook error agent=%s action=%s", self.name, action)
             return data
+
+    def adapt_result(self, action: str, args: dict, data: Any) -> Any:
+        """ผล API หลังผ่าน hook adapt (hook พัง = ใช้ผลเดิม)"""
+        if self.adapt is None:
+            return data
+        try:
+            return self.adapt(action, args or {}, data)
+        except Exception:
+            log.exception("adapt hook error agent=%s action=%s", self.name, action)
+            return data
+
+    async def summarize_action(self, action: str, args: dict, ctx: "AgentCtx") -> str | None:
+        """รายละเอียดในกล่องยืนยัน (hook summarize) หรือ None = ให้แกนกลางแสดงพารามิเตอร์เอง
+        hook อ่านชื่อจริงจากระบบผ่าน ctx ได้ (เช่น id บัญชี -> ชื่อบัญชี)"""
+        if self.summarize is None:
+            return None
+        try:
+            text = await self.summarize(action, args or {}, ctx)
+        except Exception:
+            log.exception("summarize hook error agent=%s action=%s", self.name, action)
+            return None
+        return text.strip() if isinstance(text, str) and text.strip() else None
 
     async def run_check(self, action: str, args: dict, ctx: "AgentCtx") -> str | None:
         """เหตุผลที่ยังทำ action นี้ไม่ได้ (hook check ของ agent) หรือ None
@@ -287,13 +315,22 @@ class AgentCtx:
 UiHook = Callable[[str, dict, Any, str], "list[dict] | None"]
 # present(action, args, data) -> data ที่จะส่งให้โมเดล (id/ข้อมูลดิบยังถูกใช้ตรวจ id ตามเดิม)
 PresentHook = Callable[[str, dict, Any], Any]
+# adapt(action, args, data) -> data ที่แกนกลางใช้ทุกที่ (ตรวจ id, ชื่อในกล่องยืนยัน, ui, present)
+AdaptHook = Callable[[str, dict, Any], Any]
+# summarize(action, args, ctx) -> รายละเอียดในกล่องยืนยัน หรือ None (async: อ่านชื่อจริงจากระบบได้)
+SummarizeHook = Callable[[str, dict, "AgentCtx"], Awaitable["str | None"]]
 # check(action, args, ctx) -> เหตุผลที่ยังทำไม่ได้ (ข้อความถึงผู้ใช้) หรือ None = ทำต่อได้
 CheckHook = Callable[[str, dict, "AgentCtx"], Awaitable["str | None"]]
 UI_TONES = ("info", "danger")
 
 
-def navigate(path: str) -> dict:
-    return {"do": "navigate", "path": path}
+def navigate(path: str, *, reload: bool = False) -> dict:
+    """reload=True สำหรับเว็บที่ไม่ใช่ SPA: widget รอให้งานที่กำลังทำเสร็จ เก็บแชตไว้ แล้วโหลดหน้าใหม่
+    ขั้นตอนที่ตามหลังจะทำต่อบนหน้าใหม่"""
+    step = {"do": "navigate", "path": path}
+    if reload:
+        step["reload"] = True
+    return step
 
 
 def highlight(selector: str, text: str = "", *, tone: str | None = None, wait: int | None = None) -> dict:
@@ -310,7 +347,8 @@ def _valid_step(s) -> bool:
         return False
     if s.get("do") == "navigate":
         p = s.get("path")
-        return isinstance(p, str) and p.startswith("/") and not p.startswith("//") and "\\" not in p
+        return (isinstance(p, str) and p.startswith("/") and not p.startswith("//") and "\\" not in p
+                and isinstance(s.get("reload", False), bool))
     if s.get("do") == "highlight":
         return (isinstance(s.get("selector"), str) and bool(s["selector"].strip())
                 and isinstance(s.get("text", ""), str) and s.get("tone", "info") in UI_TONES)

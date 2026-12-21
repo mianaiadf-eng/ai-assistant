@@ -19,7 +19,7 @@ from app.services import bridge, pending
 from app.services.turns import owner_of
 from app.subagent import registry
 from app.subagent.base import AgentCtx, SubAgent
-from app.subagent.toolset import SubAgentToolset, execute_confirmed
+from app.subagent.toolset import SYSTEM_NOTE, SubAgentToolset, execute_confirmed
 
 log = logging.getLogger("assistant")
 
@@ -100,7 +100,9 @@ async def chat(tenant_id: str, user_token: str, message: str,
         reply = ("กรุณากดยืนยันในหน้าจอเพื่อดำเนินการต่อ" if ctx.pending
                  else "ขออภัย ตอนนี้ยังตอบไม่ได้ ลองถามใหม่อีกครั้งนะคะ")
     # กันโมเดลพูดว่า "กดยืนยัน" ทั้งที่ไม่มีงานรอยืนยันจริง
-    if ctx.pending is None and toolset.confirm_word in reply:
+    # บันทึกของระบบเขียนได้โดยระบบเท่านั้น (โมเดลเลียนแบบจากประวัติแชตได้)
+    reply = SYSTEM_NOTE.sub("", reply).strip() or reply
+    if ctx.pending is None and toolset.claims_confirm(reply):
         reply = toolset.no_pending_reply
     # กันโมเดลอ้างว่าทำงานเขียน/ลบสำเร็จ ทั้งที่ยังไม่ได้ทำ (แก้ตัวแล้วยังผิด)
     elif toolset.check_reply(reply, ctx, message):

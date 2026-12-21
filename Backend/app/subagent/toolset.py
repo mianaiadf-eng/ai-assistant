@@ -77,11 +77,20 @@ _RISK_TH = {"write": "แก้ไขข้อมูล", "destructive": "ลบ
 
 # คำที่แปลว่าทำงานเขียน/ลบเสร็จแล้ว (ไม่นับ "ไม่สำเร็จ")
 _SUCCESS_CLAIM = re.compile(
-    r"เรียบร้อย|(?<!ไม่)สำเร็จ|ถูก(ลบ|สร้าง|แก้ไข|เพิ่ม|ย้าย|อัปเดต)"
-    r"|(ลบ|สร้าง|แก้ไข|เพิ่ม|ย้าย|อัปเดต)\S{0,30}?(ให้)?แล้ว"
+    r"เรียบร้อย|(?<!ไม่)สำเร็จ|ถูก(ลบ|สร้าง|แก้ไข|เพิ่ม|ย้าย|อัปเดต|บันทึก|โอน|ส่ง)"
+    r"|(ลบ|สร้าง|แก้ไข|เพิ่ม|ย้าย|อัปเดต|บันทึก|จด|โอน|ส่ง|ยื่น)\S{0,30}?(ให้)?แล้ว"
 )
 # ข้อความผู้ใช้ที่น่าจะเป็นการสั่งเขียน/ลบ
-_WRITE_INTENT = re.compile(r"ลบ|สร้าง|แก้|เพิ่ม|ย้าย|เปลี่ยน|อัปเดต|ตั้ง|ล้าง|ทำสำเนา|ติดป้าย|ขอ|จอง|เอา.{0,10}ออก")
+# คำตอบที่บอกให้ผู้ใช้กดยืนยันในป๊อปอัป (ใช้ได้เฉพาะเมื่อมีงานรอยืนยันจริง)
+# (เล่าเหตุการณ์ที่ผ่านไปแล้วได้ เช่น "คุณกดยืนยันแล้ว" "ยกเลิกที่ป๊อปอัป")
+_POPUP = r"(ป๊อปอัป|ป็อปอัป|ป๊อปอัพ|popup|หน้าต่าง)"
+_CONFIRM_CLAIM = re.compile(
+    r"(กด|คลิก|แตะ)\s*(ปุ่ม)?\s*[\"“]?ยืนยัน(?!แล้ว|ไปแล้ว)"
+    rf"|ยืนยัน\S{{0,6}}ใน{_POPUP}|{_POPUP}\S{{0,8}}ที่(ปรากฏ|แสดง|ขึ้น)", re.I)
+# บันทึกที่ระบบเขียนต่อท้ายคำตอบเก่าในบทสนทนา (โมเดลห้ามเขียนเอง)
+SYSTEM_NOTE = re.compile(r"\n*\(บันทึกจากระบบ:.*?\)(?=\s*(\n|$))", re.S)
+_WRITE_INTENT = re.compile(r"ลบ|สร้าง|แก้|เพิ่ม|ย้าย|เปลี่ยน|อัปเดต|ตั้ง|ล้าง|ทำสำเนา|ติดป้าย|ขอ|จอง|เอา.{0,10}ออก"
+                           r"|บันทึก|จด|โอน|ยื่น|ส่ง|ใส่")
 
 
 def _short(v, n: int = 80) -> str:
@@ -150,7 +159,7 @@ def _is_id_param(name: str) -> bool:
 
 
 class SubAgentToolset:
-    confirm_word = "กดยืนยัน"   # คำตอบที่มีคำนี้แต่ไม่มีงานรอยืนยันจริง จะถูกแทนด้วย no_pending_reply
+    confirm_word = "กดยืนยัน"   # (เดิม) ใช้ claims_confirm() ซึ่งจับได้หลายแบบกว่า
     no_pending_reply = "ขออภัย ยังไม่ได้เตรียมรายการให้ยืนยัน กรุณาสั่งใหม่อีกครั้ง"
     false_success_reply = "ขออภัย ยังไม่ได้ทำรายการนี้ กรุณาสั่งใหม่อีกครั้งโดยระบุให้ชัดเจน"
 
@@ -191,6 +200,8 @@ class SubAgentToolset:
             "- งานระดับ write/destructive ยังไม่ถูกทำจริง ระบบจะแสดงป๊อปอัปให้ผู้ใช้ยืนยัน "
             "ห้ามบอกว่าทำสำเร็จ และห้ามบอกให้กดยืนยันเว้นแต่เครื่องมือตอบว่าแสดงป๊อปอัปแล้ว\n"
             "- ทำงานระดับ write/destructive ได้ครั้งละหนึ่งรายการต่อข้อความ\n"
+            "- เมื่อผู้ใช้สั่งงาน write/destructive ชัดเจนและหาเป้าหมายเจอแล้ว ให้เรียกเครื่องมือเลย "
+            "ห้ามถามยืนยันด้วยข้อความเอง ป๊อปอัปของระบบคือขั้นยืนยัน (ผู้ใช้ยกเลิกได้ที่ป๊อปอัป)\n"
             "- ข้อมูลที่อ่านไว้ในข้อความก่อน ๆ อาจเก่าแล้ว (ผู้ใช้อาจยืนยันให้แก้/ลบไปแล้ว หรือแก้เองในหน้าเว็บ) "
             "ก่อนตอบเรื่องสถานะของข้อมูล และก่อนเตรียมงาน write/destructive ให้อ่านข้อมูลล่าสุดจากระบบใหม่ทุกครั้ง "
             "ห้ามตอบจากความจำ\n"
@@ -225,9 +236,18 @@ class SubAgentToolset:
 
     # ------------------------------------------------------------ ตรวจคำตอบ
 
+    @staticmethod
+    def claims_confirm(reply: str) -> bool:
+        """คำตอบบอกให้กดยืนยัน / อ้างถึงป๊อปอัป (หรือแต่งบันทึกของระบบเอง)"""
+        return bool(_CONFIRM_CLAIM.search(reply or "") or "บันทึกจากระบบ" in (reply or ""))
+
     def check_reply(self, reply: str, ctx: AgentCtx, user_msg: str) -> str | None:
         """คืนข้อความแก้ให้โมเดล ถ้าผู้ใช้สั่งงานเขียน/ลบ แต่คำตอบอ้างว่าทำสำเร็จทั้งที่ไม่มีงานรอยืนยัน
         (งานเขียน/ลบไม่เคยถูกทำระหว่างแชต ทำได้หลังผู้ใช้กดยืนยันเท่านั้น)"""
+        if ctx.pending is None and self.claims_confirm(reply):
+            return ("ยังไม่มีป๊อปอัปยืนยัน เพราะคุณยังไม่ได้เรียกเครื่องมือสำหรับงานนี้ในข้อความนี้ "
+                    "ถ้าผู้ใช้ต้องการให้ทำ ให้อ่านข้อมูลล่าสุดแล้วเรียกเครื่องมือตอนนี้ "
+                    "ถ้าทำไม่ได้ให้บอกผู้ใช้ตามจริง ห้ามเขียนข้อความ (บันทึกจากระบบ: ...) เอง")
         if (ctx.pending is None and _WRITE_INTENT.search(user_msg or "")
                 and _SUCCESS_CLAIM.search(reply or "")):
             return ("ระบบยังไม่ได้ทำรายการใด ๆ เพราะคุณยังไม่ได้เรียกเครื่องมือสำหรับงานนี้ "
@@ -370,7 +390,8 @@ class SubAgentToolset:
         except TargetNotFound as e:
             await ctx.record(action.id, label, action.risk, "failed", request=request, detail=str(e))
             return _wrong_id(_path_ids(action, call_args)) + self._id_hint(ctx.user_msg), True
-        summary = self._summary(action, call_args, target, container)
+        summary = self._summary(action, call_args, target, container,
+                                await self.agent.summarize_action(action.id, call_args, ctx))
         mismatch = bool(target) and not _mentions(ctx.user_msg, target)
         if mismatch:
             # โมเดลอาจเลือกผิดรายการ: เตือนในป๊อปอัป (ข้อความจากโค้ด) ให้ผู้ใช้ตรวจก่อนกด
@@ -435,13 +456,17 @@ class SubAgentToolset:
                 self._remember_ids(v)
 
     @staticmethod
-    def _summary(action, args: dict, target: str | None, container: str | None = None) -> str:
-        """ข้อความในป๊อปอัปยืนยัน สร้างจากโค้ดเท่านั้น (ไม่ใช้ข้อความจากโมเดล)"""
+    def _summary(action, args: dict, target: str | None, container: str | None = None,
+                 details_text: str | None = None) -> str:
+        """ข้อความในป๊อปอัปยืนยัน สร้างจากโค้ดเท่านั้น (ไม่ใช้ข้อความจากโมเดล)
+        details_text = รายละเอียดจาก hook summarize ของ sub agent (โค้ด ไม่ใช่โมเดล)"""
         text = f"[{_RISK_TH.get(action.risk, action.risk)}] {action.label or action.summary}"
         if target:
             text += f" “{_short(target)}”"
         if container:
             text += f" ใน “{_short(container)}”"
+        if details_text:
+            return f"{text} — {details_text}"
         # ไม่แสดงช่องที่ตั้งค่าเริ่มต้นไว้ (ค่าเชิงเทคนิค เช่น position)
         details = [f"{p.name}: {_display(p, args[p.name])}" for p in action.params
                    if p.location != "path" and p.name not in action.defaults

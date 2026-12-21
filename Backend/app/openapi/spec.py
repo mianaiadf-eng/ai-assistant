@@ -128,6 +128,7 @@ def build_actions(spec: dict, policy: dict | None = None) -> dict[str, Action]:
     risk_override: dict = policy.get("risk", {})
     blocked = set(policy.get("blocked", []))
     blocked_tags = set(policy.get("blocked_tags", []))
+    readonly_tags = set(policy.get("readonly_tags", []))     # หมวดที่อ่านได้อย่างเดียว
     labels: dict = policy.get("labels", {})
     defaults: dict = policy.get("defaults", {})
 
@@ -141,6 +142,8 @@ def build_actions(spec: dict, policy: dict | None = None) -> dict[str, Action]:
             op_id = op.get("operationId") or f"{method}_{path}"
             tags = op.get("tags") or []
             if op_id in blocked or blocked_tags.intersection(tags):
+                continue
+            if method != "get" and readonly_tags.intersection(tags):
                 continue
 
             params: list[Param] = []

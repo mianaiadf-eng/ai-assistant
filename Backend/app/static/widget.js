@@ -63,6 +63,8 @@
     waiting: {},         // req_id -> {resolve, reject}
     status: null,        // แถบสถานะของงานที่กำลังทำ
     trail: null,         // รายการ action ของงานที่กำลังทำ
+    confirming: false,   // กำลังทำรายการที่ยืนยันแล้ว
+    nextPage: null,      // หน้าที่จะโหลดเมื่องานเสร็จ (navigate แบบ reload ของเว็บที่ไม่ใช่ SPA)
     chatReq: null,       // req_id ของแชตที่กำลังทำ (ใช้ตอนกดยกเลิก)
     sentAt: 0,
     agents: [],
@@ -547,6 +549,7 @@
       state.trail = null;
       state.chatReq = null;
       setBusy(false);
+      if (state.nextPage) flushPage();
       $("input").focus();
     }
   }
@@ -578,6 +581,7 @@
     };
     ok.addEventListener("click", async function () {
       ok.disabled = cancel.disabled = true;
+      state.confirming = true;
       var trail = state.trail = newTrail(box, box.querySelector(".row"));
       state.status = add("sys", '<span class="dots">กำลังทำรายการ</span>');
       var shownBefore = state.uiDone;
@@ -593,6 +597,8 @@
         if (state.status) state.status.remove();
         state.status = null;
         state.trail = null;
+        state.confirming = false;
+        if (state.nextPage) flushPage();
       }
     });
     cancel.addEventListener("click", async function () {
@@ -646,14 +652,68 @@
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
   function runUi(steps, phase) {
-    var run = uiRun;
-    (Array.isArray(steps) ? steps : []).forEach(function (s) {
-      uiQueue = uiQueue.then(function () {
-        if (run !== uiRun) return;
-        if (s && s.do === "navigate") return goTo(s.path);
-        if (s && s.do === "highlight") return spotlight(s, phase, run);
-      }).catch(function () {});
-    });
+    var run = uiRun, list = Array.isArray(steps) ? steps : [];
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      if (s && s.do === "navigate" && s.reload) {       // เว็บที่ไม่ใช่ SPA: ขั้นที่เหลือไปทำบนหน้าใหม่
+        planPage(s.path, list.slice(i + 1), phase, run);
+        return;
+      }
+      queueStep(s, phase, run);
+    }
+  }
+
+  function queueStep(s, phase, run) {
+    uiQueue = uiQueue.then(function () {
+      if (run !== uiRun) return;
+      if (s && s.do === "navigate") return goTo(s.path);
+      if (s && s.do === "highlight") return spotlight(s, phase, run);
+    }).catch(function () {});
+  }
+
+  // path ภายในเว็บนี้เท่านั้น (เหมือน hostFetch) คืน URL หรือ null
+  function localUrl(path) {
+    if (typeof path !== "string" || !/^\/(?!\/)/.test(path) || path.indexOf("\\") !== -1) return null;
+    var url = new URL(path, location.origin);
+    return url.origin === location.origin ? url : null;
+  }
+
+  // โหลดหน้าใหม่ไม่ได้ระหว่างที่งานยังทำอยู่ (งานวิ่งผ่าน WebSocket ของหน้านี้) จึงรอให้งานเสร็จก่อน
+  function planPage(path, rest, phase, run) {
+    var url = localUrl(path);
+    if (!url) return;
+    if (url.pathname + url.search === location.pathname + location.search) {
+      rest.forEach(function (s) { queueStep(s, phase, run); });     // อยู่หน้านั้นแล้ว ทำต่อได้เลย
+      return;
+    }
+    state.nextPage = { path: url.pathname + url.search + url.hash, rest: rest, phase: phase, run: run };
+    if (!state.busy && !state.confirming) flushPage();
+  }
+
+  function flushPage() {
+    uiQueue = uiQueue.then(function () {             // ให้ขั้นก่อนหน้า (เช่น ไฮไลต์) แสดงจบก่อน
+      var p = state.nextPage;
+      state.nextPage = null;
+      if (!p || p.run !== uiRun || userIsEditing()) return;
+      var ev = new CustomEvent("ai-assistant:navigate", {
+        cancelable: true, detail: { path: p.path, reload: true },
+      });
+      if (!window.dispatchEvent(ev)) return;          // หน้าเว็บเปลี่ยนหน้าเอง
+      save("transcript", body.innerHTML);
+      save("nextSteps", JSON.stringify({ steps: p.rest, phase: p.phase }));
+      location.assign(p.path);
+    }).catch(function () {});
+  }
+
+  // หลังโหลดหน้าใหม่: ทำขั้นที่เหลือต่อ (เช่น ไฮไลต์รายการที่เพิ่งสร้าง)
+  function resumeSteps() {
+    var raw = load("nextSteps");
+    if (!raw) return;
+    save("nextSteps", "");
+    try {
+      var p = JSON.parse(raw);
+      runUi(p.steps, p.phase);
+    } catch (e) {}
   }
 
   // ผู้ใช้กำลังพิมพ์อยู่ในหน้าระบบ (ไม่ใช่ในแชต) ห้ามย้ายหน้าทับงานที่ยังไม่บันทึก
@@ -664,10 +724,8 @@
   }
 
   async function goTo(path) {
-    // รับเฉพาะ path ภายในเว็บนี้ (เหมือน hostFetch)
-    if (typeof path !== "string" || !/^\/(?!\/)/.test(path) || path.indexOf("\\") !== -1) return;
-    var url = new URL(path, location.origin);
-    if (url.origin !== location.origin) return;
+    var url = localUrl(path);
+    if (!url) return;
     if (url.pathname + url.search === location.pathname + location.search) return;
     if (userIsEditing()) return;
     clearSpot();
@@ -841,6 +899,7 @@
     restoreTranscript();
     show();
     connect();
+    resumeSteps();
     if (state.hostToken && !watching) {   // ตามการล็อกอิน/ออกจากระบบหลัก (SPA ไม่โหลดหน้าใหม่)
       watching = true;
       setInterval(show, 2000);

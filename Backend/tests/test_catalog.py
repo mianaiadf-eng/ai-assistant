@@ -277,6 +277,9 @@ def test_policy_defaults_fill_missing_args():
     ("ลบการ์ด X", "ลบไม่สำเร็จ เพราะไม่พบการ์ดชื่อนี้", False),
     ("ลบการ์ด X", "พบการ์ดชื่อ X สองใบ ต้องการลบใบไหนครับ", False),
     ("สัปดาห์นี้มีสอบอะไร", "นี่คือตารางสอบ เรียบร้อยครับ", False),  # ไม่ได้สั่งเขียน
+    ("บันทึกรายจ่าย ชานม 45 บาท", "บันทึกรายจ่ายชานม 45 บาท เรียบร้อยแล้ว", True),
+    ("โอนเงิน 500 เข้าบัญชีออม", "โอนเงินให้แล้วครับ", True),
+    ("ยอดเงินเหลือเท่าไหร่", "ยอดเงินคงเหลือ 500 บาท", False),
 ])
 def test_false_success_claim(user_msg, reply, flagged):
     ts, agent = toolset([])
@@ -400,3 +403,130 @@ def test_result_text_annotates_id_lists_and_keeps_existing_keys():
     g = _json.loads(result_text(data))["group"]
     assert g["memberIds_name"] == ["A", "B"]
     assert g["ownerId_name"] == "เดิม"                           # ไม่เขียนทับช่องที่ระบบมีอยู่แล้ว
+
+
+# ------------------------------------------------------------------ JSON:API และ hook adapt / summarize
+
+from app.openapi.catalog import flatten_jsonapi
+
+
+def test_jsonapi_is_flattened_to_item_and_items():
+    one = {"data": {"type": "accounts", "id": "7", "attributes": {"name": "กสิกร", "type": "asset"},
+                    "links": {"self": "x"}}}
+    assert flatten_jsonapi(one) == {"item": {"id": "7", "name": "กสิกร", "type": "asset"}}
+    many = {"data": [{"type": "tags", "id": "1", "attributes": {"tag": "a"}}],
+            "meta": {"pagination": {"total": 1}}}
+    out = flatten_jsonapi(many)
+    assert out["items"] == [{"id": "1", "tag": "a", "type": "tags"}] and out["meta"] == many["meta"]
+    assert flatten_jsonapi({"data": [], "meta": {}}) == {"items": [], "meta": {}}
+    # ไม่ใช่ JSON:API: คืนเดิม
+    for raw in ({"item": {"id": "1"}}, [{"id": 1}], {"data": [1, 2]}, {"data": {"id": "1"}}, "x"):
+        assert flatten_jsonapi(raw) == raw
+
+
+JSONAPI_SPEC = {
+    "openapi": "3.0.0", "info": {"title": "J"}, "servers": [{"url": "/api"}],
+    "paths": {
+        "/groups/{id}": {
+            "get": {"operationId": "getGroup", "tags": ["groups"],
+                    "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}]},
+            "put": {"operationId": "updateGroup", "tags": ["groups"],
+                    "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "requestBody": {"content": {"application/json": {"schema": {
+                        "type": "object", "properties": {"lines": {"type": "array", "items": {"type": "object"}}}}}}}},
+            "delete": {"operationId": "deleteGroup", "tags": ["groups"],
+                       "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}]},
+        },
+        "/rules": {
+            "get": {"operationId": "listRule", "tags": ["rules"]},
+            "post": {"operationId": "storeRule", "tags": ["rules"]},
+        },
+    },
+}
+
+
+def jsonapi_agent(requests, **hooks):
+    agent = SubAgent("j", "J", "jsonapi", base_url="http://host",
+                     openapi=OpenAPI(spec="x", policy={"readonly_tags": ["rules"]}), **hooks)
+    agent.load_spec(JSONAPI_SPEC)
+
+    def handler(request):
+        requests.append((request.method, request.url.path))
+        return httpx.Response(200, json={"data": {"type": "groups", "id": "g1", "attributes": {
+            "lines": [{"description": "ข้าวมันไก่"}]}}})
+
+    agent.transport = httpx.MockTransport(handler)
+    return agent
+
+
+def test_readonly_tags_keep_reads_and_drop_writes():
+    actions = jsonapi_agent([]).catalog.actions
+    assert "listRule" in actions and "storeRule" not in actions
+    assert {"getGroup", "updateGroup", "deleteGroup"} <= set(actions)
+
+
+def test_adapt_hook_names_items_for_the_core():
+    """ระบบที่ไม่มีช่อง name: adapt ใส่ชื่อให้ กล่องยืนยันจึงมีชื่อจริงของสิ่งที่จะลบ"""
+    def adapt(action, args, data):
+        item = data.get("item") if isinstance(data, dict) else None
+        if isinstance(item, dict) and item.get("lines"):
+            return {**data, "item": {**item, "name": item["lines"][0]["description"]}}
+        return data
+
+    reqs = []
+    agent = jsonapi_agent(reqs, adapt=adapt)
+    ts = SubAgentToolset(agent, seen_ids={"g1"})
+    ctx = Ctx("t1", "tok", agent=agent)
+    text, err = run(ts.run("call_action", {"action_id": "getGroup", "args": {"id": "g1"}}, ctx))
+    assert not err and '"name":"ข้าวมันไก่"' in text
+    _, err = run(ts.run("call_action", {"action_id": "deleteGroup", "args": {"id": "g1"}}, ctx))
+    assert not err and "ข้าวมันไก่" in ctx.pending.summary
+    assert ("DELETE", "/api/groups/g1") not in reqs
+
+
+def test_broken_adapt_hook_keeps_raw_result():
+    def adapt(action, args, data):
+        raise RuntimeError("boom")
+    agent = jsonapi_agent([], adapt=adapt)
+    assert agent.adapt_result("getGroup", {}, {"item": {"id": "1"}}) == {"item": {"id": "1"}}
+
+
+def test_summarize_hook_replaces_raw_args_in_popup():
+    async def summarize(action, args, ctx):
+        return f"{len(args.get('lines', []))} บรรทัด" if action == "updateGroup" else None
+
+    agent = jsonapi_agent([], summarize=summarize)
+    ts = SubAgentToolset(agent, seen_ids={"g1"})
+    ctx = Ctx("t1", "tok", agent=agent)
+    _, err = run(ts.run("call_action", {"action_id": "updateGroup",
+                                        "args": {"id": "g1", "lines": [{"amount": "1"}, {"amount": "2"}]}}, ctx))
+    assert not err and ctx.pending.summary.endswith("— 2 บรรทัด")
+    assert '"amount"' not in ctx.pending.summary
+    async def broken(action, args, ctx):
+        raise RuntimeError("boom")
+    bad = jsonapi_agent([], summarize=broken)
+    assert run(bad.summarize_action("updateGroup", {}, ctx)) is None
+
+
+def test_search_keeps_list_verb_when_spec_uses_it():
+    actions = jsonapi_agent([]).catalog
+    assert actions.search("list rules", 1)[0]["action_id"] == "listRule"
+
+
+@pytest.mark.parametrize("reply,flagged", [
+    ("กรุณาคลิกยืนยันในป๊อปอัปเพื่อลบรายการ", True),
+    ("โปรดยืนยันในหน้าต่างที่ปรากฏ", True),
+    ("รับทราบ\n\n(บันทึกจากระบบ: ผู้ใช้กดยกเลิก)", True),       # โมเดลแต่งบันทึกของระบบเอง
+    ("คุณกดยืนยันแล้ว รายการถูกลบไปแล้ว", False),
+    ("ยังไม่ได้ลบ เพราะคุณกดยกเลิกที่ป๊อปอัป", False),
+])
+def test_popup_claim_without_pending_sends_model_back(reply, flagged):
+    """โมเดลบอกให้กดยืนยันทั้งที่ไม่ได้เรียกเครื่องมือ (ไม่มีป๊อปอัปจริง) -> ให้แก้ตัว"""
+    ts, agent = toolset([])
+    ctx = Ctx("t1", "tok", agent=agent)
+    assert bool(ts.check_reply(reply, ctx, "ดูรายการ")) is flagged
+
+
+def test_system_note_written_by_model_is_removed():
+    from app.subagent.toolset import SYSTEM_NOTE
+    assert SYSTEM_NOTE.sub("", "กรุณารอ\n\n(บันทึกจากระบบ: ผู้ใช้กดยกเลิก “[ลบ] x — y” ไม่มีการลบ)") == "กรุณารอ"

@@ -195,8 +195,16 @@ class Catalog:
         return f"{self.base_path}{path}", query, (body if has_body else None)
 
     async def call(self, action: Action, args: dict, ctx) -> tuple[int, object]:
+        """เรียก action แล้วคืนผลในรูปที่แกนกลางเข้าใจ: JSON:API ถูกแปลงเป็น item/items
+        และผ่าน hook adapt ของ sub agent (ถ้ามี) ก่อนถึงทุกส่วนของแกนกลาง"""
         path, query, body = self.request_parts(action, args)
-        return await ctx.http(action.method, path, query, body, action.body_format)
+        status, data = await ctx.http(action.method, path, query, body, action.body_format)
+        if status < 400:
+            data = flatten_jsonapi(data)
+            agent = getattr(ctx, "agent", None)
+            if agent is not None and hasattr(agent, "adapt_result"):
+                data = agent.adapt_result(action.id, args, data)
+        return status, data
 
     async def target_name(self, action: Action, args: dict, ctx) -> str | None:
         """ดึงชื่อของสิ่งที่ action จะแก้/ลบ เช่น ชื่อตั๋ว (ถ้ามี GET ที่ path เดียวกัน)"""
@@ -240,6 +248,39 @@ def item_name(item: dict) -> str | None:
         if isinstance(item.get(k), str) and item[k].strip():
             return item[k].strip()
     return None
+
+
+def _is_resource(x) -> bool:
+    return isinstance(x, dict) and "id" in x and "type" in x and isinstance(x.get("attributes"), dict)
+
+
+def _flat_resource(x: dict) -> dict:
+    out = {"id": x["id"], **x["attributes"]}
+    out.setdefault("type", x["type"])          # ช่อง type ใน attributes (เช่น ประเภทบัญชี) สำคัญกว่า
+    if isinstance(x.get("relationships"), dict):
+        out["relationships"] = x["relationships"]
+    return out
+
+
+def flatten_jsonapi(data):
+    """JSON:API ({"data": {"id","type","attributes"}}) -> {"item": {...}} / {"items": [...]}
+    (มาตรฐานทั่วไป ไม่ผูกกับระบบใด) ไม่ใช่ JSON:API = คืนค่าเดิม"""
+    if not isinstance(data, dict) or "data" not in data:
+        return data
+    d = data["data"]
+    if _is_resource(d):
+        out = {"item": _flat_resource(d)}
+    elif isinstance(d, list) and d and all(_is_resource(x) for x in d):
+        out = {"items": [_flat_resource(x) for x in d]}
+    elif isinstance(d, list) and not d and "meta" in data:
+        out = {"items": []}
+    else:
+        return data
+    if isinstance(data.get("included"), list):
+        out["included"] = [_flat_resource(x) if _is_resource(x) else x for x in data["included"]]
+    if "meta" in data:
+        out["meta"] = data["meta"]
+    return out
 
 
 def describe_result(data) -> str | None:

@@ -115,3 +115,11 @@ def test_bad_steps_are_dropped_and_broken_hook_is_harmless():
         text, err = await ts.run("call_action", {"action_id": "getCard", "args": {"id": "c1"}}, ctx)
         assert not err and "ทบทวนฐานข้อมูล" in text      # งานหลักยังได้ผลปกติ
     asyncio.run(main())
+
+
+def test_navigate_reload_flag_is_validated():
+    from app.subagent.base import _valid_step, navigate
+    assert navigate("/a", reload=True) == {"do": "navigate", "path": "/a", "reload": True}
+    assert navigate("/a") == {"do": "navigate", "path": "/a"}
+    assert _valid_step(navigate("/a", reload=True))
+    assert not _valid_step({"do": "navigate", "path": "/a", "reload": "yes"})
