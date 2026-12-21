@@ -158,8 +158,8 @@ class Connection:
         tenant, token = self.tenant_id, self.user_token
 
         if kind == "cancel":
-            rec = pending.take(str(msg.get("action_id")), tenant, token)
-            await self.send({"type": "cancelled", "req_id": req_id, "cancelled": rec is not None})
+            cancelled = orchestrator.cancel(str(msg.get("action_id")), tenant, token)
+            await self.send({"type": "cancelled", "req_id": req_id, "cancelled": cancelled})
             return
         if kind == "stop":
             await self.send({"type": "stopped", "req_id": req_id, "stopped": self._stop_chat(msg.get("target"))})

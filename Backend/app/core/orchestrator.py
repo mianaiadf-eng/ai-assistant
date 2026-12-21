@@ -15,7 +15,7 @@ from app.auth import vault
 from app.core import llm
 from app.core.router import route
 from app.schemas import AgentInfo, ChatResponse, ConfirmResponse
-from app.services import bridge
+from app.services import bridge, pending
 from app.services.turns import owner_of
 from app.subagent import registry
 from app.subagent.base import AgentCtx, SubAgent
@@ -105,9 +105,25 @@ async def chat(tenant_id: str, user_token: str, message: str,
 
     sess.history = (sess.history + [{"role": "user", "content": message},
                                     {"role": "assistant", "content": reply}])[-MAX_HISTORY:]
+    if ctx.pending is not None:
+        pending.tag(ctx.pending.id, key)
     sess.last_agent = agent.name
     return ChatResponse(session_id=session_id, reply=reply, agent=agent.name,
                         agent_title=agent.title, pending_action=ctx.pending, actions=ctx.actions)
+
+
+def _note(rec, text: str) -> None:
+    """บันทึกผลของงานรอยืนยันลงบทสนทนาเดิม ข้อความถัดไปโมเดลจึงรู้ว่าข้อมูลในระบบเปลี่ยนแล้ว
+    (การยืนยัน/ยกเลิกเกิดนอกแชต ถ้าไม่บันทึก โมเดลจะเห็นแค่ "กรุณากดยืนยัน" แล้วเข้าใจว่ายังไม่ได้ทำ)"""
+    sess = _sessions.get(rec.session) if rec.session else None
+    if sess is None:
+        return
+    note = f"(บันทึกจากระบบ: {text})"
+    if sess.history and sess.history[-1]["role"] == "assistant":
+        last = sess.history[-1]
+        sess.history[-1] = {"role": "assistant", "content": f"{last['content']}\n\n{note}"}
+    else:
+        sess.history.append({"role": "assistant", "content": note})
 
 
 async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
@@ -115,11 +131,27 @@ async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
     agent = registry.get_agent(rec.agent)
     ctx = make_ctx(agent, tenant_id, user_token)
     if ctx is None:
+        _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ทำไม่ได้เพราะบัญชี {agent.title} หมดอายุ ยังไม่มีการเปลี่ยนแปลง")
         raise PermissionError(f"บัญชี {agent.title} หมดอายุหรือถูกยกเลิกการผูก กรุณาผูกบัญชีใหม่")
-    message = await execute_confirmed(agent, rec, ctx)
+    try:
+        message = await execute_confirmed(agent, rec, ctx)
+    except Exception as e:
+        _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ระบบทำไม่สำเร็จ: {e}")
+        raise
+    _note(rec, f"ผู้ใช้กดยืนยันแล้ว และ{message} ข้อมูลในระบบเปลี่ยนไปแล้ว "
+               "ข้อมูลที่อ่านไว้ก่อนหน้านี้ในบทสนทนาไม่เป็นปัจจุบัน")
     log.info("CONFIRMED agent=%s tool=%s risk=%s tenant=%s args=%s",
              rec.agent, rec.tool, rec.risk, rec.tenant_id, rec.args)  # ไม่ log token
     return ConfirmResponse(message=message, agent=agent.name, actions=ctx.actions)
+
+
+def cancel(action_id: str, tenant_id: str, user_token: str) -> bool:
+    """ผู้ใช้กดยกเลิกงานที่รอยืนยัน: ไม่ทำ และบันทึกลงบทสนทนาว่ายกเลิกแล้ว"""
+    rec = pending.take(action_id, tenant_id, user_token)
+    if rec is None:
+        return False
+    _note(rec, f"ผู้ใช้กดยกเลิก “{rec.summary}” ไม่มีการเปลี่ยนแปลง")
+    return True
 
 
 async def link(tenant_id: str, user_token: str, agent_name: str, username: str, password: str) -> AgentInfo:

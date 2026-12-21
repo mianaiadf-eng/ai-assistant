@@ -116,8 +116,7 @@ async def turn_endpoint(turn_id: str, req: TurnResult, request: Request):
 @app.post("/cancel")
 async def cancel_endpoint(req: ConfirmRequest, request: Request):
     authorize(request, req.tenant_id)
-    rec = pending.take(req.action_id, req.tenant_id, req.user_token)
-    return {"cancelled": rec is not None}
+    return {"cancelled": orchestrator.cancel(req.action_id, req.tenant_id, req.user_token)}
 
 
 # ------------------------------------------------------------ auth กลาง

@@ -22,6 +22,7 @@ class PendingRecord:
     owner: str
     expires_at: float
     target: str | None = None   # ชื่อรายการที่จะแก้/ลบ (แสดงในรายการ action หลังทำเสร็จ)
+    session: str | None = None  # บทสนทนาที่สร้างงานนี้ (ผลของการยืนยัน/ยกเลิกถูกบันทึกกลับไปที่นี่)
 
 
 _store: dict[str, PendingRecord] = {}
@@ -44,6 +45,13 @@ def create(agent: str, tool: str, args: dict, summary: str, risk: str,
     )
     _store[rec.id] = rec
     return rec
+
+
+def tag(action_id: str, session: str) -> None:
+    """ผูกงานกับบทสนทนาที่สร้างมัน"""
+    rec = _store.get(action_id)
+    if rec is not None:
+        rec.session = session
 
 
 def take(action_id: str, tenant_id: str, user_token: str) -> PendingRecord | None:
