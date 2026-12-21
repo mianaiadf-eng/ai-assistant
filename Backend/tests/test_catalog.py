@@ -359,3 +359,44 @@ def test_thai_nouns_come_from_agent_synonyms_not_core():
     assert plain.search("โน้ต") == []
     with_words = Catalog(SPEC, {"blocked_tags": ["Users"], "synonyms": {"โน้ต": "card"}})
     assert {a["action_id"] for a in with_words.search("โน้ต")} >= {"getCard", "deleteCard", "createCard"}
+
+
+# ------------------------------------------------ ชื่อของรายการที่ถูกอ้างถึง (กันโมเดลจับคู่ id ยาวผิด)
+
+def test_result_text_names_every_reference():
+    """เหตุการณ์จริง: getProjects คืนบอร์ดของทุกโปรเจกต์รวมกัน โมเดลจับคู่ projectId 19 หลักผิด
+    แล้วบอกว่าบอร์ดของโปรเจกต์อื่นอยู่ในโปรเจกต์ที่จะลบ"""
+    import json as _json
+    from app.openapi.catalog import result_text
+    data = {
+        "items": [
+            {"id": "1932138620068562024", "name": "ทดลองสร้าง17/12",
+             "ownerProjectManagerId": "1932138620320220265"},
+            {"id": "1906017265132766212", "name": "มหาวิทยาลัยทดสอบ"},
+        ],
+        "included": {
+            "boards": [{"id": "1906017266936316934", "name": "ตารางสอบ",
+                        "projectId": "1906017265132766212"}],
+            "users": [{"id": "u1", "name": "Demo"}],
+            "projectManagers": [{"id": "1932138620320220265", "userId": "u1",
+                                 "projectId": "1932138620068562024"}],
+        },
+    }
+    out = _json.loads(result_text(data))
+    [board] = out["included"]["boards"]
+    assert board["projectId_name"] == "มหาวิทยาลัยทดสอบ"          # ไม่ต้องจับคู่ตัวเลขเอง
+    assert board["projectId"] == "1906017265132766212"           # id เดิมยังอยู่ ใช้เรียก API ต่อได้
+    pm = out["included"]["projectManagers"][0]
+    assert pm["projectId_name"] == "ทดลองสร้าง17/12" and pm["userId_name"] == "Demo"
+    assert "ownerProjectManagerId_name" not in out["items"][0]   # ผู้จัดการไม่มีชื่อ: ไม่เดา
+    assert "id_name" not in out["items"][0]
+
+
+def test_result_text_annotates_id_lists_and_keeps_existing_keys():
+    import json as _json
+    from app.openapi.catalog import result_text
+    data = {"items": [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}],
+            "group": {"memberIds": ["a", "b"], "ownerId": "a", "ownerId_name": "เดิม"}}
+    g = _json.loads(result_text(data))["group"]
+    assert g["memberIds_name"] == ["A", "B"]
+    assert g["ownerId_name"] == "เดิม"                           # ไม่เขียนทับช่องที่ระบบมีอยู่แล้ว

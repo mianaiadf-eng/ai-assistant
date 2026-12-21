@@ -53,6 +53,12 @@ AGENT = SubAgent(
                 "สมาชิก": "membership", "ไฟล์แนบ": "attachment", "แจ้งเตือน": "notification",
             },
             "labels": {
+                # อ่าน (แสดงในรายการ action ของแชต)
+                "getProjects": "ดูรายการโปรเจกต์และบอร์ด", "getProject": "ดูโปรเจกต์",
+                "getBoard": "ดูบอร์ด", "getList": "ดูลิสต์", "getCards": "ดูการ์ดในลิสต์",
+                "getCard": "ดูการ์ด", "getComments": "ดูความคิดเห็น", "getTaskList": "ดูรายการงานย่อย",
+                "getNotifications": "ดูการแจ้งเตือน", "getBoardActions": "ดูประวัติของบอร์ด",
+                "getCardActions": "ดูประวัติของการ์ด",
                 "createProject": "สร้างโปรเจกต์", "updateProject": "แก้ไขโปรเจกต์",
                 "deleteProject": "ลบโปรเจกต์", "updateBoard": "แก้ไขบอร์ด", "deleteBoard": "ลบบอร์ด",
                 "createList": "สร้างลิสต์", "updateList": "แก้ไขลิสต์", "deleteList": "ลบลิสต์",

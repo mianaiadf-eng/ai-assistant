@@ -46,7 +46,46 @@ def _compact(value):
     return value
 
 
+def _is_ref_key(key: str) -> bool:
+    return key != "id" and key.endswith(("Id", "_id", "Ids", "_ids"))
+
+
+def _names_by_id(value, out: dict[str, str] | None = None) -> dict[str, str]:
+    """id -> ชื่อ ของทุก object ที่มีทั้ง id และชื่อ ในผลลัพธ์เดียวกัน"""
+    out = {} if out is None else out
+    if isinstance(value, dict):
+        own, name = value.get("id"), item_name(value)
+        if name and isinstance(own, (str, int)) and not isinstance(own, bool):
+            out.setdefault(str(own), name)
+        for v in value.values():
+            _names_by_id(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _names_by_id(v, out)
+    return out
+
+
+def _annotate(value, names: dict[str, str]):
+    """ใส่ชื่อของรายการที่ถูกอ้างถึงไว้ข้าง id อ้างอิง เช่น "projectId": "19..." -> เพิ่ม "projectId_name": "โปรเจกต์ A"
+    โมเดลจะได้ไม่ต้องจับคู่ตัวเลขยาว ๆ เอง (โมเดลเล็กจับคู่ผิดบ่อย เช่น ยกบอร์ดของโปรเจกต์อื่นมา)"""
+    if isinstance(value, list):
+        return [_annotate(v, names) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for k, v in value.items():
+        out[k] = _annotate(v, names)
+        if not _is_ref_key(k) or f"{k}_name" in value:
+            continue
+        if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v) in names:
+            out[f"{k}_name"] = names[str(v)]
+        elif isinstance(v, list) and v and all(str(x) in names for x in v):
+            out[f"{k}_name"] = [names[str(x)] for x in v]
+    return out
+
+
 def result_text(data) -> str:
+    data = _annotate(data, _names_by_id(data))
     text = json.dumps(_compact(data), ensure_ascii=False, separators=(",", ":"))
     if len(text) > MAX_RESULT_CHARS:
         text = text[:MAX_RESULT_CHARS] + " …(ตัดทอน ผลลัพธ์ยาวเกิน ให้ใช้ action ที่เจาะจงกว่านี้)"
