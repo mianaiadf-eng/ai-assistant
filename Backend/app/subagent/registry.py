@@ -5,7 +5,7 @@
   agents/<ชื่อ>/openapi.json เอกสาร API (ไม่บังคับ)
 
 ค่าที่ต่างกันตามที่ติดตั้ง ตั้งใน .env ได้โดยไม่ต้องแก้โค้ด agent:
-  AGENT_<ชื่อตัวพิมพ์ใหญ่>_BASE_URL   เช่น AGENT_PLANKA_BASE_URL=https://planka.example.com
+  AGENT_<ชื่อตัวพิมพ์ใหญ่>_BASE_URL   เช่น AGENT_HELPDESK_BASE_URL=https://helpdesk.example.com
 """
 import importlib
 import logging

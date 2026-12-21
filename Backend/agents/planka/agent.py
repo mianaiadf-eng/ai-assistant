@@ -1,8 +1,10 @@
-"""sub agent ของ Planka (บอร์ดคัมบัง) — ใช้ความสามารถแบบ openapi + skill.md
+"""sub agent ของ Planka (บอร์ดคัมบัง) — ใช้ความสามารถแบบ openapi + skill.md + ui
+เอกสารของระบบนี้ (หน้าจอ, selector, วิธีรัน, ข้อมูลทดสอบ): agents/planka/README.md
 
 base_url เปลี่ยนได้ใน .env: AGENT_PLANKA_BASE_URL=https://planka.example.com
-สร้าง openapi.json ใหม่เมื่อ Planka เปลี่ยนเวอร์ชัน: ดู .claude/skills/ai-assistant/SKILL.md
+สร้าง openapi.json ใหม่เมื่อ Planka เปลี่ยนเวอร์ชัน: ดู README.md ในโฟลเดอร์นี้
 """
+from agents.planka.ui import ui
 from app.subagent.base import OpenAPI, SubAgent
 
 AGENT = SubAgent(
@@ -12,6 +14,12 @@ AGENT = SubAgent(
                 "รวมถึงข้อมูลที่ผู้ใช้จัดเก็บเป็นการ์ด เช่น บอร์ดตารางสอบ",
     keywords=["planka", "บอร์ด", "การ์ด", "ลิสต์", "โปรเจกต์", "คัมบัง", "งานย่อย", "ป้ายกำกับ"],
     base_url="http://localhost:1337",
+    ui=ui,   # พาผู้ใช้ไปดูบนหน้าจอ Planka (agents/planka/ui.py)
+    examples=[
+        "ในบอร์ดตารางสอบมีการ์ดอะไรบ้าง",
+        "สร้างการ์ดชื่อ อ่านบทที่ 5 ในลิสต์ งานที่ต้องทำ กำหนดส่งพรุ่งนี้ 18:00",
+        "ลบการ์ด อ่านบทที่ 5",
+    ],
     auth={"type": "bearer"},
     login={
         "path": "/api/access-tokens",
@@ -38,6 +46,12 @@ AGENT = SubAgent(
             },
             # ไม่ใช่ DELETE แต่ย้อนกลับยาก
             "risk": {"clearList": "destructive", "sortList": "write", "moveListCards": "write"},
+            # คำไทยที่ผู้ใช้เรียกสิ่งของใน Planka -> คำในเอกสาร API (ช่วยให้ search_actions ค้นภาษาไทยเจอ)
+            "synonyms": {
+                "การ์ด": "card", "ลิสต์": "list", "บอร์ด": "board", "โปรเจกต์": "project",
+                "ความคิดเห็น": "comment", "คอมเมนต์": "comment", "ป้าย": "label", "งานย่อย": "task",
+                "สมาชิก": "membership", "ไฟล์แนบ": "attachment", "แจ้งเตือน": "notification",
+            },
             "labels": {
                 "createProject": "สร้างโปรเจกต์", "updateProject": "แก้ไขโปรเจกต์",
                 "deleteProject": "ลบโปรเจกต์", "updateBoard": "แก้ไขบอร์ด", "deleteBoard": "ลบบอร์ด",

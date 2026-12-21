@@ -1,7 +1,7 @@
 /*
  * AI Assistant widget (เชื่อมต่อแบบ WebSocket)
  * ฝังในหน้าเว็บใดก็ได้:
- *   <script src="http://localhost:8000/widget.js" data-tenant="planka-api" data-key="pk_..."></script>
+ *   <script src="https://<assistant>/widget.js" data-tenant="<client id>" data-key="pk_..."></script>
  * - data-api    : URL ของ assistant (ค่าเริ่มต้น = ที่อยู่ของไฟล์นี้)
  * - data-tenant : client id (ระบบที่ฝัง widget)
  * - data-key    : public key ของ client (ฝังในหน้าเว็บได้ ใช้ได้เฉพาะ client นี้และเว็บที่อนุญาต)
@@ -12,7 +12,9 @@
  * - ไม่ตั้งค่า -> widget สร้างรหัสผู้ใช้ชั่วคราวเอง
  * ระบบอื่น ๆ ผู้ใช้ผูกบัญชีทีละระบบผ่าน auth กลาง (ฟอร์มจะขึ้นเองเมื่อจำเป็น)
  *
- * แสดงสถานะแบบเรียลไทม์ผ่าน WebSocket hub (เช่น "ส่งให้ผู้ช่วยของ Planka", "กำลังอ่านข้อมูล ...")
+ * แสดงสถานะแบบเรียลไทม์ผ่าน WebSocket hub (เช่น "ส่งให้ผู้ช่วยของ <ระบบ>", "กำลังอ่านข้อมูล ...")
+ * พาผู้ใช้ไปดูบนหน้าจอ (ข้อความ "ui" จากเซิร์ฟเวอร์): เปลี่ยนหน้าแบบ SPA, เลื่อนไปหา + ไฮไลต์ + เคอร์เซอร์ชี้
+ * - หน้าเว็บที่มี router ของตัวเอง: ฟัง "ai-assistant:navigate" แล้วเรียก event.preventDefault() เพื่อเปลี่ยนหน้าเอง
  * ใช้ Shadow DOM เพื่อไม่ให้ style ชนกับหน้าเว็บที่ฝัง
  */
 (function () {
@@ -23,7 +25,8 @@
   var script = document.currentScript;
   var ds = (script && script.dataset) || {};
   var API = (ds.api || (script ? new URL(script.src).origin : "http://localhost:8000")).replace(/\/$/, "");
-  var TENANT = ds.tenant || "planka-api";
+  var TENANT = ds.tenant || "";
+  if (!TENANT) { console.warn("[ai-assistant] ต้องใส่ data-tenant ใน <script> ของ widget"); return; }
   var STORE = "aiAssistant:" + TENANT + ":";
 
   function load(k, persist) {
@@ -54,7 +57,11 @@
     seq: 0,
     waiting: {},         // req_id -> {resolve, reject}
     status: null,        // แถบสถานะของงานที่กำลังทำ
+    chatReq: null,       // req_id ของแชตที่กำลังทำ (ใช้ตอนกดยกเลิก)
+    sentAt: 0,
     agents: [],
+    uiDone: 0,
+    greeting: null,      // ข้อความต้อนรับ (แทนด้วยตัวอย่างคำสั่งเมื่อรู้รายชื่อระบบ)           // จำนวนครั้งที่เซิร์ฟเวอร์พาไปดูผลหลังทำรายการ (มี = ไม่ต้องแสดงปุ่มรีเฟรช)
   };
 
   function readCookie(name) {
@@ -116,12 +123,20 @@
     '.btn[disabled]{opacity:.5;cursor:default}' +
     '.foot{display:flex;gap:8px;padding:10px;border-top:1px solid #d9dfdb;background:#fff}' +
     '.foot textarea{flex:1;resize:none;border:1px solid #d9dfdb;border-radius:8px;padding:8px;font-size:14px;height:42px}' +
-    '.send{background:#1f6b5c;color:#fff}' +
+    '.send{background:#1f6b5c;color:#fff}.send.stop{background:#a8352d}' +
     '.keyform{padding:18px;display:flex;flex-direction:column;gap:10px;font-size:14px}' +
     '.keyform label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#5d6963}' +
     '.keyform input{border:1px solid #d9dfdb;border-radius:8px;padding:8px;font-size:14px}' +
     '.dots::after{content:"";animation:d 1.2s steps(4) infinite}@keyframes d{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}' +
-    '@media (prefers-reduced-motion:reduce){.dots::after{animation:none;content:"..."}}' +
+    '.spot{position:fixed;pointer-events:none;border:3px solid #2fa37f;border-radius:10px;' +
+    'box-shadow:0 0 0 4px rgba(47,163,127,.28),0 0 0 100vmax rgba(10,20,16,.16)}' +
+    '.spot.danger{border-color:#d0453a;box-shadow:0 0 0 4px rgba(208,69,58,.28),0 0 0 100vmax rgba(10,20,16,.16)}' +
+    '.spot.tap{animation:tap .5s ease-out}@keyframes tap{40%{transform:scale(1.035)}}' +
+    '.spot-tip{position:fixed;pointer-events:none;max-width:260px;background:#1d2421;color:#fff;font-size:13px;' +
+    'line-height:1.5;padding:6px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25)}' +
+    '.spot-tip.danger{background:#a8352d}' +
+    '.spot-cursor{position:fixed;left:0;top:0;width:28px;height:28px;pointer-events:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}' +
+    '@media (prefers-reduced-motion:reduce){.dots::after{animation:none;content:"..."}.spot.tap{animation:none}}' +
     '</style>' +
     '<button class="fab" id="fab" aria-label="เปิดผู้ช่วย AI" title="ผู้ช่วย AI">💬</button>' +
     '<section class="panel" id="panel" hidden aria-label="ผู้ช่วย AI">' +
@@ -190,7 +205,11 @@
 
   function setBusy(b) {
     state.busy = b;
-    $("send").disabled = b || !state.ready;
+    var s = $("send");                       // ระหว่างทำงาน ปุ่มส่งกลายเป็นปุ่มยกเลิก
+    s.disabled = !state.ready;
+    s.textContent = b ? "ยกเลิก" : "ส่ง";
+    s.title = b ? "ยกเลิกคำสั่งที่กำลังทำ" : "";
+    s.classList.toggle("stop", b);
     $("input").disabled = b;
   }
 
@@ -263,7 +282,12 @@
       if (state.status) state.status.innerHTML = '<span class="dots">' + esc(m.text) + "</span>";
       return;
     }
-    if (m.type === "ready") { setConn(true, "เชื่อมต่อแล้ว"); renderAgents(m.agents); }
+    if (m.type === "ui") {
+      if (m.phase === "done") state.uiDone++;
+      runUi(m.steps, m.phase);
+      return;
+    }
+    if (m.type === "ready") { setConn(true, "เชื่อมต่อแล้ว"); renderAgents(m.agents); showExample(); }
     if (m.type === "linked") renderAgents(m.agents);
     if (m.type === "error" && !m.req_id) { add("err", esc(m.detail || "เกิดข้อผิดพลาด")); return; }
     var w = m.req_id && state.waiting[m.req_id];
@@ -373,7 +397,16 @@
     state.status = add("sys", '<span class="dots">กำลังคิด</span>');
     setBusy(true);
     try {
-      var d = await request({ type: "chat", message: text, session_id: state.session || null });
+      var msg = { type: "chat", message: text, session_id: state.session || null };
+      var job = request(msg);
+      state.chatReq = msg.req_id;
+      state.sentAt = Date.now();
+      var d = await job;
+      if (d.type === "stopped") {
+        state.status.remove();
+        add("sys", "ยกเลิกคำสั่งแล้ว ไม่มีการเปลี่ยนแปลง");
+        return;
+      }
       state.session = d.session_id;
       save("session", state.session);
       state.status.remove();
@@ -389,9 +422,22 @@
       add("err", esc(ex.message));
     } finally {
       state.status = null;
+      state.chatReq = null;
       setBusy(false);
       $("input").focus();
     }
+  }
+
+  // กดปุ่มซ้ำระหว่างทำงาน = ยกเลิก: หน้าจอหยุดรอทันที และบอกเซิร์ฟเวอร์ให้หยุดเรียกโมเดล
+  // (แชตยังไม่แก้ข้อมูลจนกว่าจะกดยืนยัน คำตอบที่มาถึงช้ากว่าการยกเลิกจะถูกทิ้ง)
+  function stopChat() {
+    var id = state.chatReq, w = id && state.waiting[id];
+    if (!w || Date.now() - state.sentAt < 400) return;    // กันดับเบิลคลิกตอนส่งกลายเป็นยกเลิก
+    delete state.waiting[id];
+    raw({ type: "stop", target: id });
+    uiRun++;
+    clearSpot();
+    w.resolve({ type: "stopped" });
   }
 
   // ป๊อปอัปยืนยัน: ข้อความ summary สร้างจากโค้ดฝั่งเซิร์ฟเวอร์ ไม่ใช่จากโมเดล
@@ -410,10 +456,12 @@
     ok.addEventListener("click", async function () {
       ok.disabled = cancel.disabled = true;
       state.status = add("sys", '<span class="dots">กำลังทำรายการ</span>');
+      var shownBefore = state.uiDone;
       try {
         var d = await request({ type: "confirm", action_id: pa.id });
         done("✓ " + d.message);
-        if ((d.agent || pa.agent) === state.hostAgent) hostChanged(box, pa);
+        // เซิร์ฟเวอร์พาไปดูผลแล้ว = หน้าจออัปเดตแล้ว ไม่ต้องรีเฟรช
+        if ((d.agent || pa.agent) === state.hostAgent && state.uiDone === shownBefore) hostChanged(box, pa);
       }
       catch (ex) { done("ทำไม่สำเร็จ: " + ex.message, true); }
       finally { if (state.status) state.status.remove(); state.status = null; }
@@ -457,6 +505,128 @@
     body.scrollTop = body.scrollHeight;
   }
 
+  // ------------------------------------------------- พาไปดูบนหน้าจอ (ข้อความ "ui")
+  // ทำทีละขั้นตามลำดับที่ได้รับ: navigate = เปลี่ยนหน้า, highlight = เลื่อนไปหา + กรอบ + คำอธิบาย + เคอร์เซอร์ชี้
+  var uiQueue = Promise.resolve();
+  var uiRun = 0;                  // เพิ่มเมื่อผู้ใช้ยกเลิก: ขั้นที่ค้างในคิวของงานเดิมไม่ต้องทำต่อ
+  var spot = null;
+  var reduceMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  var CURSOR_SVG = '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">' +
+    '<path d="M4 2l16 9.5-7 1.6-3.6 6.9z" fill="#fff" stroke="#1d2421" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function runUi(steps, phase) {
+    var run = uiRun;
+    (Array.isArray(steps) ? steps : []).forEach(function (s) {
+      uiQueue = uiQueue.then(function () {
+        if (run !== uiRun) return;
+        if (s && s.do === "navigate") return goTo(s.path);
+        if (s && s.do === "highlight") return spotlight(s, phase, run);
+      }).catch(function () {});
+    });
+  }
+
+  // ผู้ใช้กำลังพิมพ์อยู่ในหน้าระบบ (ไม่ใช่ในแชต) ห้ามย้ายหน้าทับงานที่ยังไม่บันทึก
+  function userIsEditing() {
+    var a = document.activeElement;
+    if (!a || a === host || a === document.body) return false;
+    return a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  }
+
+  async function goTo(path) {
+    // รับเฉพาะ path ภายในเว็บนี้ (เหมือน hostFetch)
+    if (typeof path !== "string" || !/^\/(?!\/)/.test(path) || path.indexOf("\\") !== -1) return;
+    var url = new URL(path, location.origin);
+    if (url.origin !== location.origin) return;
+    if (url.pathname + url.search === location.pathname + location.search) return;
+    if (userIsEditing()) return;
+    clearSpot();
+    var ev = new CustomEvent("ai-assistant:navigate", {
+      cancelable: true, detail: { path: url.pathname + url.search + url.hash },
+    });
+    if (window.dispatchEvent(ev)) {
+      // SPA ส่วนใหญ่ (history / react-router) ฟัง popstate: เปลี่ยน URL แล้วแจ้งให้ router อ่านใหม่ โดยไม่โหลดหน้า
+      // (โหลดหน้าใหม่ไม่ได้ เพราะงานของผู้ช่วยยังทำอยู่ผ่าน WebSocket ของหน้านี้)
+      var cur = history.state && typeof history.state === "object" ? history.state : {};
+      var st = { usr: null, key: Math.random().toString(36).slice(2, 10),
+                 idx: (typeof cur.idx === "number" ? cur.idx : 0) + 1 };
+      history.pushState(st, "", url.toString());
+      window.dispatchEvent(new PopStateEvent("popstate", { state: st }));
+    }
+    await sleep(400);
+  }
+
+  function findEl(selector, wait) {
+    return new Promise(function (resolve) {
+      var t0 = Date.now();
+      (function poll() {
+        var el = null;
+        try { el = document.querySelector(selector); } catch (e) { resolve(null); return; }
+        if (el && el.getClientRects().length) { resolve(el); return; }
+        if (Date.now() - t0 >= wait) { resolve(null); return; }
+        setTimeout(poll, 150);
+      })();
+    });
+  }
+
+  function clearSpot() {
+    if (!spot) return;
+    cancelAnimationFrame(spot.raf);
+    clearTimeout(spot.timer);
+    document.removeEventListener("pointerdown", clearSpot, true);
+    spot.nodes.forEach(function (n) { n.remove(); });
+    spot = null;
+  }
+
+  async function spotlight(s, phase, run) {
+    var wait = typeof s.wait === "number" ? Math.max(0, Math.min(s.wait, 15000)) : 5000;
+    var el = await findEl(String(s.selector), wait);
+    if (!el || run !== uiRun) return;   // ไม่อยู่บนหน้าจอ (เช่น ถูกลบไปแล้ว) หรือผู้ใช้ยกเลิกระหว่างรอ
+    clearSpot();
+    el.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center", inline: "center" });
+
+    var tone = s.tone === "danger" ? " danger" : "";
+    var ring = document.createElement("div"); ring.className = "spot" + tone;
+    var tip = document.createElement("div"); tip.className = "spot-tip" + tone;
+    tip.textContent = s.text || ""; tip.hidden = !s.text;
+    var cursor = document.createElement("div"); cursor.className = "spot-cursor"; cursor.innerHTML = CURSOR_SVG;
+    root.appendChild(ring); root.appendChild(tip); root.appendChild(cursor);
+
+    var f = $("fab").getBoundingClientRect();
+    var from = f.width ? { x: f.left + f.width / 2, y: f.top + f.height / 2 }
+                       : { x: innerWidth - 40, y: innerHeight - 40 };
+    var t0 = performance.now(), FLY = reduceMotion ? 0 : 900, tapped = false;
+    var me = spot = { nodes: [ring, tip, cursor], raf: 0, timer: 0 };
+
+    // ตามองค์ประกอบทุกเฟรม (หน้ายังเลื่อนอยู่ / layout ขยับ) เคอร์เซอร์บินจากปุ่มแชตไปที่เป้าหมาย
+    function frame(now) {
+      if (spot !== me) return;
+      if (!el.isConnected) { clearSpot(); return; }
+      var r = el.getBoundingClientRect(), pad = 6;
+      ring.style.left = (r.left - pad) + "px"; ring.style.top = (r.top - pad) + "px";
+      ring.style.width = (r.width + pad * 2) + "px"; ring.style.height = (r.height + pad * 2) + "px";
+      if (s.text) {
+        var tw = tip.offsetWidth, th = tip.offsetHeight;
+        var below = r.bottom + pad + 8 + th < innerHeight;
+        tip.style.left = Math.max(8, Math.min(r.left, innerWidth - tw - 8)) + "px";
+        tip.style.top = (below ? r.bottom + pad + 8 : Math.max(8, r.top - pad - 8 - th)) + "px";
+      }
+      var to = { x: r.left + Math.min(r.width / 2, 48), y: r.top + Math.min(r.height / 2, 24) };
+      var p = FLY ? Math.min(1, (now - t0) / FLY) : 1;
+      var e = 1 - Math.pow(1 - p, 3);
+      cursor.style.transform = "translate(" + (from.x + (to.x - from.x) * e - 5) + "px," +
+                                              (from.y + (to.y - from.y) * e - 3) + "px)";
+      if (p >= 1 && !tapped) { tapped = true; ring.classList.add("tap"); }
+      me.raf = requestAnimationFrame(frame);
+    }
+    me.raf = requestAnimationFrame(frame);
+    // หายเองหลังผ่านไปสักพัก หรือเมื่อผู้ใช้คลิกที่ใดก็ได้ (ตอนรอยืนยันค้างไว้นานกว่า ให้ผู้ใช้ดูประกอบ)
+    me.timer = setTimeout(clearSpot, phase === "pending" ? 20000 : 7000);
+    setTimeout(function () { if (spot === me) document.addEventListener("pointerdown", clearSpot, true); }, 0);
+    await sleep(FLY + 300);       // ให้ผู้ใช้เห็นก่อนขั้นต่อไป
+  }
+
   // ------------------------------------------------------------- สถานะหน้าจอ
   function show() {
     var token = getToken(), logged = !!token;
@@ -472,7 +642,21 @@
     $("keyform").hidden = !needKey;
     body.hidden = $("foot").hidden = needKey;
     if (!needKey && logged && !body.childElementCount) {
-      add("sys", "พร้อมช่วยแล้ว ลองพิมพ์ เช่น “สัปดาห์นี้มีสอบอะไรบ้าง”");
+      state.greeting = add("sys", "พร้อมช่วยแล้ว พิมพ์สิ่งที่ต้องการได้เลย");
+      showExample();
+    }
+  }
+
+  // ตัวอย่างคำสั่งมาจาก sub agent (SubAgent.examples) ของระบบที่ฝัง widget ก่อน แล้วค่อยระบบอื่น
+  function showExample() {
+    var g = state.greeting;
+    if (!g || !g.isConnected || body.lastElementChild !== g) return;
+    var list = state.agents.slice().sort(function (a, b) {
+      return (b.name === state.hostAgent) - (a.name === state.hostAgent);
+    });
+    for (var i = 0; i < list.length; i++) {
+      var ex = list[i].examples && list[i].examples[0];
+      if (ex) { g.textContent = "พร้อมช่วยแล้ว ลองพิมพ์ เช่น “" + ex + "”"; return; }
     }
   }
 
@@ -486,8 +670,9 @@
 
   $("foot").addEventListener("submit", function (e) {
     e.preventDefault();
+    if (state.busy) { stopChat(); return; }
     var t = $("input").value.trim();
-    if (!t || state.busy || !state.ready) return;
+    if (!t || !state.ready) return;
     $("input").value = "";
     send(t);
   });

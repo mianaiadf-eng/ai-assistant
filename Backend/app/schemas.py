@@ -17,6 +17,7 @@ class AgentInfo(BaseModel):
     title: str
     linked: bool = True       # มี token ใช้งานระบบนี้แล้วหรือยัง
     can_login: bool = False   # ผูกบัญชีผ่าน widget ได้ไหม
+    examples: list[str] = []  # ตัวอย่างคำสั่งของระบบนี้ (จาก SubAgent.examples)
 
 
 class ChatRequest(BaseModel):

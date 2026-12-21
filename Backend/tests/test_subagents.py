@@ -170,15 +170,6 @@ def test_host_agent_uses_page_token(monkeypatch, setup):
     assert {a.name: a.linked for a in status} == {"sysa": True, "sysb": False}
 
 
-def test_planka_search_finds_actions():
-    cat = registry.get_agent("planka").catalog
-    assert cat.use_search
-    assert cat.search("ลบการ์ด", 1)[0]["action_id"] == "deleteCard"
-    assert cat.search("create list", 1)[0]["action_id"] == "createList"
-    assert cat.search("list boards", 1)[0]["action_id"] == "getBoard"
-    assert all(a["action_id"] != "getUsers" for a in cat.search("users", 20))   # ถูก block
-
-
 # ------------------------------------------------------------------ WebSocket
 
 def _recv_until(ws, kind):

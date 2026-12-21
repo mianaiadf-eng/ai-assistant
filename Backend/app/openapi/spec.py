@@ -3,7 +3,8 @@
 ระดับความเสี่ยงกำหนดด้วยโค้ดจาก HTTP method (โมเดลเปลี่ยนไม่ได้):
   GET -> read, POST/PUT/PATCH -> write, DELETE -> destructive
 sub agent ปรับได้ผ่าน policy: risk (รายตัว), blocked / blocked_tags (ซ่อนและเรียกไม่ได้), labels (ชื่อไทย),
-defaults (ค่าที่ใส่ให้เองเมื่อโมเดลไม่ส่ง สำหรับ spec ที่ไม่ตรงกับพฤติกรรมจริง)
+defaults (ค่าที่ใส่ให้เองเมื่อโมเดลไม่ส่ง สำหรับ spec ที่ไม่ตรงกับพฤติกรรมจริง),
+synonyms (คำไทยของระบบนี้ -> คำอังกฤษในเอกสาร API ใช้ตอนค้น action ดู app/openapi/search.py)
 """
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -40,7 +41,7 @@ class Param:
 class Action:
     id: str                # operationId
     method: str            # GET / POST / ...
-    path: str              # /cards/{id} (ยังไม่รวม base path ของ server)
+    path: str              # /tickets/{id} (ยังไม่รวม base path ของ server)
     summary: str
     description: str
     tags: list[str]

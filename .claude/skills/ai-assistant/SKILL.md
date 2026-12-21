@@ -8,8 +8,12 @@ description: รัน ทดสอบ และต่อระบบใหม�
 ภาพรวม สถาปัตยกรรม และวิธีรันอยู่ใน `README.md` ไฟล์นี้เก็บเฉพาะสิ่งที่ต้องรู้เวลาลงมือทำงาน
 
 ## หลักที่ต้องรักษา
-- **แกนกลางต้องไม่มีโค้ดเฉพาะระบบใด** (`app/` ทั้งหมด รวมถึง `app/static/widget.js`)
-  โค้ดและความรู้เฉพาะระบบอยู่ใน `agents/<ระบบ>/` เท่านั้น อย่าเพิ่ม `if agent == ...` ในแกนกลาง
+- **แกนกลางต้องไม่มีอะไรเฉพาะระบบใด** ทั้งโค้ด คอมเมนต์ ตัวอย่าง เอกสาร และเทสต์
+  (`app/` ทั้งหมด รวมถึง `widget.js` / `playground.html`, `tests/`, `README.md`, ไฟล์นี้, `.env.example`, `tenants.example.json`)
+  - ของเฉพาะระบบอยู่ใน `agents/<ระบบ>/` เท่านั้น: โค้ด, ศัพท์ไทย (`policy.synonyms`), ตัวอย่างคำสั่ง (`examples`),
+    หน้าจอ/selector (`ui.py`), เอกสาร (`README.md`), เทสต์ (`tests/`), สคริปต์ข้อมูลทดสอบ, ไฟล์ติดตั้ง
+  - อย่าเพิ่ม `if agent == ...` ในแกนกลาง ถ้าระบบหนึ่งต้องการพฤติกรรมใหม่ ให้เพิ่มเป็นช่องทางทั่วไปใน `SubAgent` แล้วให้ agent ใส่ค่าเอง
+  - ตัวอย่างในแกนกลางใช้ระบบสมมติ (เช่น helpdesk / tickets) ไม่ใช้ชื่อระบบที่ต่ออยู่จริง
 - **`tenants.json` เก็บแค่ client (ระบบที่ฝัง widget):** key, origin, `widget.token`, `host_agent`, `agents`
 - **งานเขียน/ลบต้องผ่าน pending + confirm เสมอ** ข้อความยืนยันสร้างจากโค้ด ห้ามใช้ข้อความจากโมเดล
   - native function ที่ `risk="write"` ต้องมี `summarize` และถูกเรียกหลังยืนยันเท่านั้น
@@ -31,21 +35,25 @@ cd Backend && ./.venv/Scripts/python -m uvicorn app.main:app --port 8000   # Win
 - **Typhoon ช้า:** 1–3 นาทีต่อข้อความ ให้ตั้ง timeout ฝั่ง client ไว้ 400 วินาทีขึ้นไป
 
 ## ต่อระบบใหม่ (ลำดับงาน)
-1. **สร้าง `agents/<ระบบ>/`** มี `__init__.py`, `agent.py` (ตัวแปร `AGENT = SubAgent(...)`), `skill.md` ดูตัวอย่างใน README
+1. **สร้าง `agents/<ระบบ>/`** มี `__init__.py`, `agent.py` (ตัวแปร `AGENT = SubAgent(...)`), `README.md`, `skill.md` ดูตัวอย่างใน README
    - ระบบมี OpenAPI 3 (JSON) → เก็บเป็น `openapi.json` แล้วใส่ `openapi=OpenAPI(...)`
    - ถ้าระบบไม่เปิด spec ให้ดู source ว่าสร้าง spec ด้วยอะไร (เช่น swagger-jsdoc) แล้วสร้างเอง
    - API คงที่หรือไม่มี spec → เขียน `NativeFunction` เรียกผ่าน `ctx.http(...)`
 2. **ตั้ง `description` และ `keywords` ให้ชัด** agent หลักใช้เลือกระบบ keywords ที่ตรงช่วยให้ไม่ต้องเรียก LLM
 3. **ตรวจแคตตาล็อกและการค้น**
    ```bash
-   PYTHONIOENCODING=utf-8 ./.venv/Scripts/python -c "from app.subagent import registry; c=registry.get_agent('<ระบบ>').catalog; print(len(c.actions), c.use_search); print(c.search('delete card'))"
+   PYTHONIOENCODING=utf-8 ./.venv/Scripts/python -c "from app.subagent import registry; c=registry.get_agent('<ระบบ>').catalog; print(len(c.actions), c.use_search); print(c.search('<คำค้น>'))"
    ```
 4. **ปิด action ที่ไม่ควรให้ AI ใช้** ด้วย `blocked_tags` ได้แก่ หมวดผู้ใช้/สิทธิ์, token, webhook, ตั้งค่าระบบ
 5. **ยกระดับ `risk`** ให้ action ที่ไม่ใช่ DELETE แต่ย้อนกลับยาก เช่น อนุมัติ, ล้างลิสต์, ส่งอีเมล
-6. **ใส่ `labels` ภาษาไทย** ใช้ทั้งในกล่องยืนยันและช่วยให้ค้นด้วยภาษาไทยเจอ
+6. **ใส่ `labels` และ `synonyms` ภาษาไทย** labels ใช้ในกล่องยืนยัน synonyms คือคำที่ผู้ใช้เรียกสิ่งของในระบบนี้ ทั้งสองอย่างช่วยให้ค้นด้วยภาษาไทยเจอ
 7. **เขียน `skill.md`** อธิบายโครงสร้างข้อมูล และบอกว่าควรเริ่มอ่านจาก action ไหน ช่วยลดอาการโมเดลยอมแพ้
 8. **เปิดให้ client ใช้** ใส่ชื่อใน `agents` ของ client ใน `tenants.json` (และ `host_agent` ถ้าฝัง widget ในระบบนั้น)
 9. **ทดสอบ อ่าน → สร้าง → ลบ** ทีละขั้นด้วยข้อมูลทดสอบ แล้วเพิ่ม `defaults` เมื่อระบบตอบ 422
+10. **ระบบที่ฝัง widget: เขียน `ui.py`** (พาไปดูบนหน้าจอ) ใช้ selector ที่ไม่เปลี่ยนตาม build เช่น `data-*`
+    ตรวจ router ของระบบว่าเปลี่ยนหน้าด้วย `popstate` ได้ไหม ถ้าไม่ได้ให้ระบบนั้นฟัง `ai-assistant:navigate`
+11. **เขียน `README.md` ของระบบ** หน้าจอ (path, selector, action → สิ่งที่ผู้ใช้เห็น), `.env`, client ใน `tenants.json`,
+    วิธีฝัง widget, วิธีรันและข้อมูลทดสอบ, สิ่งที่ spec ไม่ได้บอก และเทสต์ใน `agents/<ระบบ>/tests/`
 
 ## ไล่ปัญหา
 | อาการ | สาเหตุที่เจอบ่อย / วิธีแก้ |
@@ -71,20 +79,6 @@ log ที่ควรดู: `ROUTE` (agent หลักเลือกระ�
   - ถ้าใช้ token ที่ล็อกอินผ่าน API ตรง ๆ จะไม่เจอปัญหาเดียวกับเบราว์เซอร์จริง
 
 ## สภาพแวดล้อมทดสอบในเครื่อง
-- **client `planka-api`:** ฝังใน Planka, `host_agent=planka`, ใช้ `exams_demo` ได้ด้วย (ต้องผูกบัญชี รับทุกชื่อ/รหัส)
+- **client ใน `tenants.json` (ไม่ commit):** ดูไฟล์จริงในเครื่อง client ของแต่ละระบบอธิบายไว้ใน `agents/<ระบบ>/README.md`
 - **client `playground`:** หน้า `/playground` ไม่มี host ทุกระบบต้องผูกบัญชีผ่าน widget
-
-### Planka (`C:\aucc2027\planka`)
-sub agent `agents/planka/` (spec `agents/planka/openapi.json`), บัญชี `demo`/`demo`
-- **รันแบบ dev:** `docker compose -f docker-compose-dev.yml up -d` API อยู่ที่ :1337 หน้าเว็บที่ :3000 (ส่งต่อ `/api` ให้)
-  - แบบ production ใช้ port 3000 ชนกัน เปิดได้ทีละแบบ
-  - อย่าหยุด container ของผู้ใช้โดยไม่ถาม
-  - `down -v` ลบข้อมูลทั้งหมด ต้องถามก่อน
-- **widget ฝังไว้แล้ว:** `planka/client/index.html` มี `<script>` หนึ่งบรรทัด เปิด :3000 แล้วล็อกอิน จะเห็นปุ่ม 💬
-- **สร้าง spec ใหม่เมื่อ Planka เปลี่ยนเวอร์ชัน:**
-  `MSYS_NO_PATHCONV=1 docker exec -w /app planka-planka-server-1 node -e "const c=require('./config/swagger');process.stdout.write(JSON.stringify(require('swagger-jsdoc')(c)))" > agents/planka/openapi.json`
-- **สร้างข้อมูลทดสอบ:** `scripts/seed_planka.py http://localhost:1337` สร้างโปรเจกต์ "มหาวิทยาลัยทดสอบ" พร้อมบอร์ดตารางสอบ
-- **ข้อเท็จจริงที่ spec ของ Planka ไม่ได้บอก (แก้ใน `agents/planka/agent.py` แล้ว):**
-  - การสร้างหลายอย่างบังคับต้องมี `position`
-  - `createBoard` ประกาศว่ารับแค่ multipart แต่รับ JSON ก็ได้
-  - login ครั้งแรกต้องยอมรับข้อตกลง (terms) ในหน้าเว็บก่อน
+- **วิธีรันระบบจริง บัญชีทดสอบ ข้อมูลทดสอบ และการสร้าง spec ใหม่:** อ่าน `agents/<ระบบ>/README.md` ของระบบนั้นก่อนลงมือ

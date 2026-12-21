@@ -14,7 +14,7 @@
   code { padding: 1px 5px; }
   pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
   label { display: block; margin: 8px 0; }
-  select { font: inherit; padding: 4px 8px; }
+  select, input { font: inherit; padding: 4px 8px; }
   .hint { color: #5d6963; font-size: 14px; }
 </style>
 </head>
@@ -25,20 +25,12 @@
 
   <p class="hint">หน้านี้ใช้ client <code>playground</code> ซึ่งไม่ได้ฝังในระบบใด
     ผู้ช่วยจึงขอให้ผูกบัญชีทีละระบบเมื่อจำเป็น (auth กลาง) ·
-    บัญชี Planka ทดสอบ: <code>demo</code> / <code>demo</code> (ดูผลจริงที่ <a href="http://localhost:3000" target="_blank" rel="noopener">localhost:3000</a>) ·
-    ระบบทะเบียนจำลองรับทุกชื่อผู้ใช้/รหัสผ่าน</p>
+    บัญชีทดสอบและตัวอย่างคำสั่งของแต่ละระบบอยู่ใน <code>Backend/agents/&lt;ระบบ&gt;/README.md</code></p>
 
-  <h2>ลองพิมพ์</h2>
-  <ul>
-    <li>ระบบทะเบียน: สัปดาห์นี้มีสอบอะไรบ้าง</li>
-    <li>ขอสอบซ่อมวิชาฟิสิกส์ 1 เพราะป่วย</li>
-    <li>ในบอร์ดตารางสอบของ Planka มีการ์ดอะไรบ้าง</li>
-    <li>สร้างการ์ดชื่อ อ่านบทที่ 5 ในลิสต์ งานที่ต้องทำ กำหนดส่งพรุ่งนี้ 18:00</li>
-    <li>ลบการ์ด อ่านบทที่ 5</li>
-  </ul>
-
-  <h2>ฝังในหน้า Planka (ไม่ต้องแก้โค้ด Planka)</h2>
-  <p class="hint">สร้าง bookmark ใหม่ แล้ววางข้อความนี้ในช่อง URL เปิดหน้า Planka แล้วกด bookmark นั้น</p>
+  <h2>ฝัง widget ในหน้าระบบอื่นแบบชั่วคราว (ไม่ต้องแก้โค้ดระบบนั้น)</h2>
+  <label>client id (ใน <code>tenants.json</code>)
+    <input id="tenant" placeholder="เช่น helpdesk-web" autocomplete="off"></label>
+  <p class="hint">สร้าง bookmark ใหม่ แล้ววางข้อความนี้ในช่อง URL เปิดหน้าระบบนั้น แล้วกด bookmark</p>
   <pre id="bookmarklet"></pre>
 </main>
 <script>
@@ -49,9 +41,14 @@
   if (params.get("key")) s.dataset.key = params.get("key");   // ไม่ใส่ = widget ถาม API key
   document.body.appendChild(s);
 
-  document.getElementById("bookmarklet").textContent =
-    "javascript:(function(){var s=document.createElement('script');s.src='" + location.origin +
-    "/widget.js';s.dataset.tenant='planka-api';document.body.appendChild(s);})();";
+  function renderBookmarklet() {
+    var t = document.getElementById("tenant").value.trim().replace(/[^\w.-]/g, "") || "CLIENT_ID";
+    document.getElementById("bookmarklet").textContent =
+      "javascript:(function(){var s=document.createElement('script');s.src='" + location.origin +
+      "/widget.js';s.dataset.tenant='" + t + "';document.body.appendChild(s);})();";
+  }
+  document.getElementById("tenant").addEventListener("input", renderBookmarklet);
+  renderBookmarklet();
 </script>
 </body>
 </html>

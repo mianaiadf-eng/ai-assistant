@@ -46,7 +46,7 @@ def agent_info(agent: SubAgent, tenant_id: str, owner: str) -> AgentInfo:
     host = registry.host_agent(tenant_id)
     linked = (not agent.requires_auth) or agent.name == host or vault.get(owner, agent.name) is not None
     return AgentInfo(name=agent.name, title=agent.title, linked=linked,
-                     can_login=agent.login_cfg is not None)
+                     can_login=agent.login_cfg is not None, examples=list(agent.examples))
 
 
 def make_ctx(agent: SubAgent, tenant_id: str, user_token: str, user_msg: str = "") -> AgentCtx | None:
@@ -56,7 +56,7 @@ def make_ctx(agent: SubAgent, tenant_id: str, user_token: str, user_msg: str = "
     if agent.name == registry.host_agent(tenant_id):
         # ระบบที่ฝัง widget: ใช้ token ของหน้าเว็บ และถ้ามี bridge ให้หน้าเว็บเรียก API เอง (cookie httpOnly)
         return AgentCtx(agent=agent, tenant_id=tenant_id, owner=owner, token=user_token,
-                        user_msg=user_msg, via_browser=bridge.current() is not None)
+                        user_msg=user_msg, via_browser=bridge.current() is not None, is_host=True)
     token = vault.get(owner, agent.name) or ""
     if agent.requires_auth and not token:
         return None

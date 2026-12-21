@@ -1,9 +1,9 @@
 {
-  "planka-api": {
-    "title": "Planka",
+  "helpdesk-web": {
+    "title": "ระบบแจ้งปัญหา",
     "public_key": "pk_เปลี่ยนเป็นค่าสุ่มของแต่ละ_tenant",
     "allowed_origins": [
-      "http://localhost:3000"
+      "https://helpdesk.example.com"
     ],
     "widget": {
       "token": {
@@ -11,10 +11,9 @@
         "name": "accessToken"
       }
     },
-    "host_agent": "planka",
+    "host_agent": "helpdesk",
     "agents": [
-      "planka",
-      "exams_demo"
+      "helpdesk"
     ]
   },
   "playground": {

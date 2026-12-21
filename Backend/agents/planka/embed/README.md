@@ -1,4 +1,7 @@
-# Planka Embed
+# Planka Embed (วิธีเก่า)
+
+> widget ใน `assistant/` เป็นรุ่นแรก (HTTP ล้วน) ยังไม่มี WebSocket, auth กลาง และการพาไปดูบนหน้าจอ
+> วิธีที่ใช้อยู่ตอนนี้และสถานะของโฟลเดอร์นี้ ดู `../README.md` หัวข้อ "ฝัง widget"
 
 ฝังปุ่มแชตผู้ช่วย AI เข้าหน้า Planka ด้วย nginx โดยไม่แก้โค้ด Planka
 

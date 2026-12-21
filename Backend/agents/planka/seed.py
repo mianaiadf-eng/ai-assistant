@@ -1,7 +1,7 @@
 """สร้างข้อมูลตารางสอบตัวอย่างใน Planka (สำหรับทดสอบในเครื่องเท่านั้น)
 
 รัน (จากโฟลเดอร์ Backend):
-    .venv\\Scripts\\python scripts\\seed_planka.py [base_url] [username] [password]
+    .venv\\Scripts\\python agents\\planka\\seed.py [base_url] [username] [password]
 ค่าเริ่มต้น: http://localhost:3000 demo demo
 
 สิ่งที่สร้าง: โปรเจกต์ "มหาวิทยาลัยทดสอบ" > บอร์ด "ตารางสอบ"

@@ -350,3 +350,12 @@ def test_multipart_without_required_file_is_usable():
                              Ctx("t1", "tok", agent=agent)))
     assert status == 200 and seen["ctype"].startswith("multipart/form-data")
     assert 'name="name"' in seen["body"] and "open" in seen["body"]
+
+
+def test_thai_nouns_come_from_agent_synonyms_not_core():
+    """แกนกลางรู้แค่กริยาไทย ศัพท์ของระบบ (เช่น ชื่อไทยของสิ่งของ) มาจาก policy.synonyms ของ sub agent"""
+    from app.openapi.catalog import Catalog
+    plain = Catalog(SPEC, {"blocked_tags": ["Users"]})
+    assert plain.search("โน้ต") == []
+    with_words = Catalog(SPEC, {"blocked_tags": ["Users"], "synonyms": {"โน้ต": "card"}})
+    assert {a["action_id"] for a in with_words.search("โน้ต")} >= {"getCard", "deleteCard", "createCard"}

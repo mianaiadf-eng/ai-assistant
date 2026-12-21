@@ -58,12 +58,12 @@ class Catalog:
         self.base_path = server_base_path(spec)
         self.actions: dict[str, Action] = build_actions(spec, policy)
         self.title = spec.get("info", {}).get("title", "")
-        self.index = ActionIndex(self.actions)
+        self.index = ActionIndex(self.actions, (policy or {}).get("synonyms"))
         # action มากเกิน: ไม่ใส่รายการทั้งหมดใน prompt ให้โมเดลค้นผ่าน search_actions แทน
         self.use_search = len(self.actions) > search_threshold
         # GET ที่ path เดียวกัน ใช้ดึงชื่อสิ่งที่จะถูกแก้/ลบ มาแสดงในข้อความยืนยัน
         self._getter_by_path = {a.path: a for a in self.actions.values() if a.method == "GET"}
-        # รูปทรง path ไม่สนชื่อ placeholder เช่น /lists/{} ใช้หาชื่อรายการแม่
+        # รูปทรง path ไม่สนชื่อ placeholder เช่น /projects/{} ใช้หาชื่อรายการแม่
         self._getter_by_shape = {_PLACEHOLDER.sub("{}", p): a for p, a in self._getter_by_path.items()}
 
     # ------------------------------------------------------------ สำหรับโมเดล
@@ -91,6 +91,10 @@ class Catalog:
             lines.append("จุดเริ่มต้น (อ่านได้โดยไม่ต้องรู้ id):")
             lines += [self.line(a) for a in sorted(starts, key=lambda a: a.id)]
         return "\n".join(lines)
+
+    def topics(self) -> list[str]:
+        """ชื่อหมวด (tag) ของ action ใช้เป็นคำใบ้ตอนค้นไม่เจอ (มาจาก spec ของระบบนั้นเอง)"""
+        return sorted({a.tags[0] for a in self.actions.values() if a.tags})
 
     def search(self, query: str, limit: int = 8) -> list[dict]:
         return [{
@@ -156,7 +160,7 @@ class Catalog:
         return await ctx.http(action.method, path, query, body, action.body_format)
 
     async def target_name(self, action: Action, args: dict, ctx) -> str | None:
-        """ดึงชื่อของสิ่งที่ action จะแก้/ลบ เช่น ชื่อการ์ด (ถ้ามี GET ที่ path เดียวกัน)"""
+        """ดึงชื่อของสิ่งที่ action จะแก้/ลบ เช่น ชื่อตั๋ว (ถ้ามี GET ที่ path เดียวกัน)"""
         if action.method == "POST":
             return None  # POST มักสร้างของใหม่ใน collection (GET path เดียวกันคือรายการ ไม่ใช่ตัวเป้าหมาย)
         getter = self._getter_by_path.get(action.path)
@@ -166,7 +170,7 @@ class Catalog:
         return await self._name_via(getter, path_args, ctx)
 
     async def container_name(self, action: Action, args: dict, ctx) -> str | None:
-        """ชื่อของรายการแม่ เช่น POST /lists/{listId}/cards -> ชื่อลิสต์ (จาก GET /lists/{id})"""
+        """ชื่อของรายการแม่ เช่น POST /projects/{projectId}/tickets -> ชื่อโปรเจกต์ (จาก GET /projects/{id})"""
         segs = action.path.split("/")
         for end in range(len(segs) - 1, 1, -1):
             if not _PLACEHOLDER.fullmatch(segs[end - 1]):

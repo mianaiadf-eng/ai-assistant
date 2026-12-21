@@ -72,6 +72,8 @@ class SubAgent:
         openapi: OpenAPI | None = None,
         requires_auth: bool | None = None,
         max_rounds: int = 8,
+        ui: "UiHook | None" = None,
+        examples: tuple[str, ...] | list[str] = (),
     ):
         self.name = name
         self.title = title
@@ -86,6 +88,9 @@ class SubAgent:
         # ต้องมี token ของระบบนี้ก่อนใช้งาน (ค่าเริ่มต้น: มี openapi หรือมีวิธีล็อกอิน)
         self.requires_auth = (bool(openapi or login) if requires_auth is None else requires_auth)
         self.max_rounds = max_rounds
+        self.ui = ui
+        # ตัวอย่างคำสั่งที่ widget แสดงให้ผู้ใช้ลองพิมพ์ (แกนกลางไม่รู้ว่าแต่ละระบบทำอะไรได้)
+        self.examples = tuple(examples)
         self.folder: Path = BASE_DIR      # registry ตั้งค่าให้
         self.skill: str = ""              # เนื้อหา skill.md (registry โหลดให้)
         self.transport: httpx.AsyncBaseTransport | None = None  # ใส่ transport จำลองในเทสต์
@@ -94,6 +99,17 @@ class SubAgent:
 
     def __repr__(self) -> str:
         return f"SubAgent({self.name!r})"
+
+    def ui_steps(self, action: str, args: dict, result: Any, phase: str) -> list[dict]:
+        """ขั้นตอนบนหน้าจอของ action นี้ (จาก hook ui ของ agent) hook พังต้องไม่ทำให้งานหลักพัง"""
+        if self.ui is None:
+            return []
+        try:
+            steps = self.ui(action, args or {}, result, phase) or []
+        except Exception:
+            log.exception("UI hook error agent=%s action=%s phase=%s", self.name, action, phase)
+            return []
+        return [s for s in steps if _valid_step(s)]
 
     # ------------------------------------------------------------ openapi
     def load_spec(self, spec: dict) -> None:
@@ -179,11 +195,13 @@ class AgentCtx:
     user_msg: str = ""
     # True = ระบบนี้คือระบบที่ฝัง widget อยู่ ให้หน้าเว็บเรียก API แทน (ใช้ cookie/session ของผู้ใช้)
     via_browser: bool = False
+    # True = ระบบนี้คือระบบที่ฝัง widget อยู่ จึงพาผู้ใช้ไปดูบนหน้าจอได้ (ระบบอื่นไม่ได้เปิดอยู่ในหน้านี้)
+    is_host: bool = False
     pending: PendingAction | None = None
 
     async def http(self, method: str, path: str, query: dict | None = None, body=None,
                    body_format: str = "json") -> tuple[int, object]:
-        """เรียก API ของระบบนี้ path เทียบกับ base_url ของ agent เช่น /api/boards/1"""
+        """เรียก API ของระบบนี้ path เทียบกับ base_url ของ agent เช่น /api/tickets/1"""
         b = bridge.current() if self.via_browser else None
         if b is not None:
             status, data = await b.http(method, path, query or {}, body, body_format)
@@ -194,6 +212,59 @@ class AgentCtx:
     async def emit(self, text: str) -> None:
         """แสดงสถานะที่หน้าเว็บแบบเรียลไทม์ (ผ่าน WebSocket hub)"""
         await bridge.emit(self.owner, {"type": "status", "agent": self.agent.name, "text": text})
+
+    async def show(self, action: str, args: dict, result: Any, phase: str, risk: str = "read") -> None:
+        """พาผู้ใช้ไปดูบนหน้าจอของระบบที่ฝัง widget (เปลี่ยนหน้า / ไฮไลต์) ตาม hook ui ของ agent
+        phase: read = หลังอ่านข้อมูล, pending = ตอนรอยืนยัน, done = หลังทำรายการเสร็จ"""
+        if not self.is_host:
+            return
+        steps = self.agent.ui_steps(action, args, result, phase)
+        if not steps:
+            return
+        if phase == "pending" and risk == "destructive":
+            for s in steps:
+                if s["do"] == "highlight":
+                    s.setdefault("tone", "danger")
+        await bridge.emit(self.owner, {"type": "ui", "agent": self.agent.name, "phase": phase,
+                                       "steps": steps})
+
+
+# ---------------------------------------------------------------- ขั้นตอนบนหน้าจอ (ui)
+#
+# hook ui(action, args, result, phase) -> list[step] ของแต่ละ agent บอกว่าหลังทำ action นี้
+# ควรพาผู้ใช้ไปดูตรงไหน (หน้าจอและ selector เป็นความรู้เฉพาะระบบ อยู่ใน agents/<ระบบ>/ เท่านั้น)
+# step ที่ widget รู้จัก:
+#   {"do": "navigate", "path": "/tickets/1"}                    เปลี่ยนหน้า (path ภายในเว็บเดียวกันเท่านั้น)
+#   {"do": "highlight", "selector": "...", "text": "คำอธิบาย",  เลื่อนไปหา + วาดกรอบ + เคอร์เซอร์ชี้
+#    "tone": "info"|"danger", "wait": ms}                        wait = รอให้องค์ประกอบโผล่ (ค่าเริ่มต้น 5000)
+
+UiHook = Callable[[str, dict, Any, str], "list[dict] | None"]
+UI_TONES = ("info", "danger")
+
+
+def navigate(path: str) -> dict:
+    return {"do": "navigate", "path": path}
+
+
+def highlight(selector: str, text: str = "", *, tone: str | None = None, wait: int | None = None) -> dict:
+    step = {"do": "highlight", "selector": selector, "text": text}
+    if tone:
+        step["tone"] = tone
+    if wait is not None:
+        step["wait"] = wait
+    return step
+
+
+def _valid_step(s) -> bool:
+    if not isinstance(s, dict):
+        return False
+    if s.get("do") == "navigate":
+        p = s.get("path")
+        return isinstance(p, str) and p.startswith("/") and not p.startswith("//") and "\\" not in p
+    if s.get("do") == "highlight":
+        return (isinstance(s.get("selector"), str) and bool(s["selector"].strip())
+                and isinstance(s.get("text", ""), str) and s.get("tone", "info") in UI_TONES)
+    return False
 
 
 # ---------------------------------------------------------------- ตัวช่วย
