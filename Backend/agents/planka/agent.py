@@ -4,6 +4,7 @@
 base_url เปลี่ยนได้ใน .env: AGENT_PLANKA_BASE_URL=https://planka.example.com
 สร้าง openapi.json ใหม่เมื่อ Planka เปลี่ยนเวอร์ชัน: ดู README.md ในโฟลเดอร์นี้
 """
+from agents.planka import rules
 from agents.planka.ui import ui
 from app.subagent.base import OpenAPI, SubAgent
 
@@ -15,6 +16,8 @@ AGENT = SubAgent(
     keywords=["planka", "บอร์ด", "การ์ด", "ลิสต์", "โปรเจกต์", "คัมบัง", "งานย่อย", "ป้ายกำกับ"],
     base_url="http://localhost:1337",
     ui=ui,   # พาผู้ใช้ไปดูบนหน้าจอ Planka (agents/planka/ui.py)
+    present=rules.present,   # getProjects: จัดบอร์ดเข้าไปในโปรเจกต์ (agents/planka/rules.py)
+    check=rules.check,       # deleteProject: นับบอร์ดจริงก่อนขึ้นกล่องยืนยัน
     examples=[
         "ในบอร์ดตารางสอบมีการ์ดอะไรบ้าง",
         "สร้างการ์ดชื่อ อ่านบทที่ 5 ในลิสต์ งานที่ต้องทำ กำหนดส่งพรุ่งนี้ 18:00",

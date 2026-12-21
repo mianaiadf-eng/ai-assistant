@@ -49,3 +49,57 @@ def test_every_step_passes_core_validation():
         for action in agent.catalog.actions:
             raw = ui(action, args, item, phase)
             assert agent.ui_steps(action, args, item, phase) == raw, (action, phase)
+
+
+# ------------------------------------------------------------------ rules.py (present / check)
+
+import asyncio
+
+from agents.planka import rules
+
+PROJECTS = {
+    "items": [{"id": "1932138620068562024", "name": "ทดลองสร้าง17/12"},
+              {"id": "1906017265132766212", "name": "มหาวิทยาลัยทดสอบ"}],
+    "included": {"boards": [{"id": "1906017266936316934", "name": "ตารางสอบ",
+                             "projectId": "1906017265132766212"}],
+                 "users": [{"id": "u1", "name": "Demo"}]},
+}
+
+
+def test_projects_carry_their_own_boards():
+    out = rules.present("getProjects", {}, PROJECTS)
+    empty, uni = out["items"]
+    assert empty["boardCount"] == 0 and empty["boards"] == []      # เหตุการณ์จริง: โปรเจกต์ว่าง
+    assert uni["boardCount"] == 1 and uni["boards"][0]["name"] == "ตารางสอบ"
+    assert "boards" not in out["included"] and out["included"]["users"]
+    assert rules.present("getBoard", {}, PROJECTS) is PROJECTS         # action อื่นไม่แตะ
+
+
+def test_boardcount_zero_survives_result_text():
+    from app.openapi.catalog import result_text
+    text = result_text(rules.present("getProjects", {}, PROJECTS))
+    assert '"name":"ทดลองสร้าง17/12","boardCount":0' in text
+
+
+class FakeCtx:
+    def __init__(self, status, data):
+        self.calls, self.status, self.data = [], status, data
+
+    async def http(self, method, path, query=None, body=None, body_format="json"):
+        self.calls.append((method, path))
+        return self.status, self.data
+
+
+def test_delete_project_checks_boards_in_planka():
+    async def main():
+        has = FakeCtx(200, {"item": {"id": "p1", "name": "มหาวิทยาลัยทดสอบ"},
+                            "included": {"boards": [{"id": "b1", "name": "ตารางสอบ", "projectId": "p1"}]}})
+        reason = await rules.check("deleteProject", {"id": "p1"}, has)
+        assert has.calls == [("GET", "/api/projects/p1")]
+        assert "ตารางสอบ" in reason and "1 บอร์ด" in reason
+
+        empty = FakeCtx(200, {"item": {"id": "p2", "name": "ทดลองสร้าง17/12"}, "included": {"boards": []}})
+        assert await rules.check("deleteProject", {"id": "p2"}, empty) is None
+        assert await rules.check("deleteProject", {"id": "x"}, FakeCtx(404, {})) is None
+        assert await rules.check("deleteBoard", {"id": "b1"}, has) is None
+    asyncio.run(main())

@@ -184,3 +184,44 @@ def test_no_hint_when_user_names_nothing_known():
     ts, _ = toolset([])
     ts._remember_ids(READ_RESULT)
     assert ts._id_hint("ลบทุกอย่าง") == ""
+
+
+# ------------------------------------------------ hook present / check ของ sub agent
+
+def test_present_changes_what_model_sees_but_not_id_tracking():
+    async def main():
+        ts, agent = toolset([], seen_ids={"c1"})
+        agent.present = lambda action, args, data: {"note": "จัดรูปแล้ว"}
+        ctx = Ctx("t1", "tok", agent=agent)
+        bridge.use(FakeBridge(ctx.owner))
+        text, err = await ts.run("call_action", {"action_id": "getCard", "args": {"id": "c1"}}, ctx)
+        assert not err and "จัดรูปแล้ว" in text and "ทบทวนฐานข้อมูล" not in text
+        assert ctx.actions[-1].target == "ทบทวนฐานข้อมูล"     # รายการ action ใช้ผลจริง
+
+        agent.present = lambda *a: 1 / 0                      # hook พัง = ใช้ผลเดิม
+        text, err = await ts.run("call_action", {"action_id": "getCard", "args": {"id": "c1"}}, ctx)
+        assert not err and "ทบทวนฐานข้อมูล" in text
+    asyncio.run(main())
+
+
+def test_check_blocks_before_confirm_box():
+    async def main():
+        reqs = []
+        ts, agent = toolset(reqs, seen_ids={"c1"})
+
+        async def check(action, args, ctx):
+            return "ยังมีของข้างใน 2 รายการ" if action == "deleteCard" else None
+        agent.check = check
+        ctx = Ctx("t1", "tok", "ลบการ์ด ทบทวนฐานข้อมูล", agent=agent)
+        bridge.use(FakeBridge(ctx.owner))
+        text, err = await ts.run("call_action", {"action_id": "deleteCard", "args": {"id": "c1"}}, ctx)
+        assert err and ctx.pending is None and "ยังมีของข้างใน 2 รายการ" in text
+        assert ctx.actions[-1].phase == "failed" and ctx.actions[-1].detail == "ยังมีของข้างใน 2 รายการ"
+        assert not any(m == "DELETE" for m, _ in reqs)
+
+        async def broken(*a):
+            raise RuntimeError("พัง")
+        agent.check = broken                                  # hook พัง = ไม่ขวาง ระบบปลายทางตรวจซ้ำเอง
+        text, err = await ts.run("call_action", {"action_id": "deleteCard", "args": {"id": "c1"}}, ctx)
+        assert not err and ctx.pending is not None
+    asyncio.run(main())

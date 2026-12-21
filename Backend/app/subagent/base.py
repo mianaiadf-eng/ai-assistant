@@ -76,6 +76,8 @@ class SubAgent:
         max_rounds: int = 8,
         ui: "UiHook | None" = None,
         examples: tuple[str, ...] | list[str] = (),
+        present: "PresentHook | None" = None,
+        check: "CheckHook | None" = None,
     ):
         self.name = name
         self.title = title
@@ -91,6 +93,10 @@ class SubAgent:
         self.requires_auth = (bool(openapi or login) if requires_auth is None else requires_auth)
         self.max_rounds = max_rounds
         self.ui = ui
+        # ปรับผลการอ่านก่อนส่งให้โมเดล เช่น จัดข้อมูลที่ต้องจับคู่ id เองให้อยู่ในรูปที่อ่านตรง ๆ ได้
+        self.present = present
+        # ตรวจเงื่อนไขของระบบก่อนสร้างกล่องยืนยัน (ด้วยโค้ด ไม่ให้โมเดลตัดสินเอง) คืนเหตุผลถ้ายังทำไม่ได้
+        self.check = check
         # ตัวอย่างคำสั่งที่ widget แสดงให้ผู้ใช้ลองพิมพ์ (แกนกลางไม่รู้ว่าแต่ละระบบทำอะไรได้)
         self.examples = tuple(examples)
         self.folder: Path = BASE_DIR      # registry ตั้งค่าให้
@@ -112,6 +118,28 @@ class SubAgent:
             log.exception("UI hook error agent=%s action=%s phase=%s", self.name, action, phase)
             return []
         return [s for s in steps if _valid_step(s)]
+
+    def present_result(self, action: str, args: dict, data: Any) -> Any:
+        """ผลการอ่านในรูปที่ส่งให้โมเดล (hook present ของ agent) hook พังให้ใช้ผลเดิม"""
+        if self.present is None:
+            return data
+        try:
+            return self.present(action, args or {}, data)
+        except Exception:
+            log.exception("present hook error agent=%s action=%s", self.name, action)
+            return data
+
+    async def run_check(self, action: str, args: dict, ctx: "AgentCtx") -> str | None:
+        """เหตุผลที่ยังทำ action นี้ไม่ได้ (hook check ของ agent) หรือ None
+        hook พัง = ไม่ขวาง (ระบบปลายทางยังตรวจซ้ำตอนทำจริง)"""
+        if self.check is None:
+            return None
+        try:
+            reason = await self.check(action, args or {}, ctx)
+        except Exception:
+            log.exception("check hook error agent=%s action=%s", self.name, action)
+            return None
+        return reason.strip() if isinstance(reason, str) and reason.strip() else None
 
     # ------------------------------------------------------------ openapi
     def load_spec(self, spec: dict) -> None:
@@ -257,6 +285,10 @@ class AgentCtx:
 #    "tone": "info"|"danger", "wait": ms}                        wait = รอให้องค์ประกอบโผล่ (ค่าเริ่มต้น 5000)
 
 UiHook = Callable[[str, dict, Any, str], "list[dict] | None"]
+# present(action, args, data) -> data ที่จะส่งให้โมเดล (id/ข้อมูลดิบยังถูกใช้ตรวจ id ตามเดิม)
+PresentHook = Callable[[str, dict, Any], Any]
+# check(action, args, ctx) -> เหตุผลที่ยังทำไม่ได้ (ข้อความถึงผู้ใช้) หรือ None = ทำต่อได้
+CheckHook = Callable[[str, dict, "AgentCtx"], Awaitable["str | None"]]
 UI_TONES = ("info", "danger")
 
 
