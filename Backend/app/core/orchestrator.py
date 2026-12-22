@@ -7,6 +7,7 @@
       │ 3. sub agent วนเรียกเครื่องมือ (native / openapi) ภายใต้กฎความปลอดภัยของแกนกลาง
       ▼ 4. ตอบกลับ + งานรอยืนยัน (ถ้ามี) สถานะระหว่างทางส่งผ่าน WebSocket hub
 """
+import asyncio
 import hashlib
 import logging
 import uuid
@@ -14,7 +15,7 @@ import uuid
 from app.auth import vault
 from app.core import llm
 from app.core.router import route
-from app.errors import AuditUnavailable
+from app.errors import AuditUnavailable, OutcomeUnknown
 from app.schemas import AgentInfo, ChatResponse, ConfirmResponse
 from app.services import audit, bridge, pending
 from app.services.turns import owner_of
@@ -104,9 +105,11 @@ async def chat(tenant_id: str, user_token: str, message: str,
     # บันทึกของระบบเขียนได้โดยระบบเท่านั้น (โมเดลเลียนแบบจากประวัติแชตได้)
     reply = SYSTEM_NOTE.sub("", reply).strip() or reply
     if ctx.pending is None and toolset.claims_confirm(reply):
+        toolset.reject_reply(reply, ctx)
         reply = toolset.no_pending_reply
     # กันโมเดลอ้างว่าทำงานเขียน/ลบสำเร็จ ทั้งที่ยังไม่ได้ทำ (แก้ตัวแล้วยังผิด)
     elif toolset.check_reply(reply, ctx, message):
+        toolset.reject_reply(reply, ctx)
         reply = toolset.false_success_reply
 
     sess.history = (sess.history + [{"role": "user", "content": message},
@@ -134,7 +137,7 @@ def _note(rec, text: str) -> None:
 
 async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
     """ทำงานที่ผู้ใช้กดยืนยัน ใน sub agent เจ้าของงาน (rec มาจาก pending.take แล้ว)
-    audit: บันทึก confirmed ให้ได้ก่อนส่งให้ระบบ (ไม่ได้ = ไม่ส่ง) แล้วบันทึกผล succeeded / failed
+    audit: บันทึก confirmed ให้ได้ก่อนส่งให้ระบบ (ไม่ได้ = ไม่ส่ง) แล้วบันทึกผล succeeded / failed / unknown
     (บันทึกผลไม่ได้ ไม่เปลี่ยนสิ่งที่ผู้ใช้เห็น เพราะระบบทำรายการไปแล้วจริง)"""
     agent = registry.get_agent(rec.agent)
     who = {**audit.of_pending(rec), "scrub": (user_token,)}
@@ -150,6 +153,12 @@ async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
         raise PermissionError(f"บัญชี {agent.title} หมดอายุหรือถูกยกเลิกการผูก กรุณาผูกบัญชีใหม่")
     try:
         message = await execute_confirmed(agent, rec, ctx)
+    except (OutcomeUnknown, asyncio.CancelledError) as e:
+        # ส่งไปแล้วแต่ไม่ได้ผล หรือเซิร์ฟเวอร์กำลังปิดระหว่างทำ: ไม่สรุปว่าสำเร็จหรือล้มเหลว
+        audit.record_quietly("unknown", detail=str(e) or "งานถูกหยุดระหว่างทำ ระบบอาจทำรายการนี้ไปแล้ว", **who)
+        _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ไม่ได้รับผลจากระบบ อาจทำไปแล้วหรือยังไม่ได้ทำ "
+                   "ต้องอ่านข้อมูลล่าสุดก่อนตอบหรือทำซ้ำ")
+        raise
     except Exception as e:
         audit.record_quietly("failed", detail=f"{type(e).__name__}: {e}", **who)
         _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ระบบทำไม่สำเร็จ: {e}")

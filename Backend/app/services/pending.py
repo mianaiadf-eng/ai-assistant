@@ -66,6 +66,10 @@ def take(action_id: str, tenant_id: str, user_token: str) -> PendingRecord | Non
     rec = _store.get(action_id)
     if rec is None:
         return None
-    if not secrets.compare_digest(rec.owner, owner_of(tenant_id, user_token)):
+    who = owner_of(tenant_id, user_token)
+    if not secrets.compare_digest(rec.owner, who):
+        if rec.audit_id:      # ใช้รหัสของคำขอเดิม แต่ user คือคนที่กด (รายการยังอยู่ เจ้าของยืนยันได้ตามปกติ)
+            audit.record_quietly("rejected", rule="not_owner", detail=audit.RULES["not_owner"],
+                                 **{**audit.of_pending(rec), "tenant": tenant_id, "user": who})
         return None
     return _store.pop(action_id)

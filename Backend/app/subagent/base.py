@@ -19,9 +19,12 @@ from typing import Any, Awaitable, Callable
 import httpx
 
 from app.config import BASE_DIR, HTTP_TIMEOUT
-from app.errors import NotSupported, UpstreamError
+from app.errors import NotSupported, OutcomeUnknown, UpstreamError
 from app.schemas import ActionStep, PendingAction
 from app.services import bridge
+
+# ต่อระบบไม่ติดตั้งแต่แรก: คำสั่งยังไม่ถูกส่งแน่นอน
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)
 
 log = logging.getLogger("assistant")
 
@@ -236,6 +239,9 @@ class SubAgent:
                                          headers=self.headers(token),
                                          **_body_kwargs(body_format, body))
         except httpx.HTTPError as e:
+            # ต่อไม่ติดเลย = ยังไม่ได้ส่ง แต่ถ้าหลุดหลังเริ่มส่ง งานเขียน/ลบอาจถูกทำไปแล้ว
+            if method != "GET" and not isinstance(e, _NOT_SENT):
+                raise OutcomeUnknown(f"การเชื่อมต่อกับ {self.title} ขาดหาย: {type(e).__name__}") from e
             raise UpstreamError(f"เชื่อมต่อ {self.title} ไม่ได้ ({type(e).__name__})") from e
         log.info("API[%s] %s %s -> %s", self.name, method, path, r.status_code)
         try:
@@ -295,8 +301,17 @@ class AgentCtx:
         """เรียก API ของระบบนี้ path เทียบกับ base_url ของ agent เช่น /api/tickets/1"""
         b = bridge.current() if self.via_browser else None
         if b is not None:
-            status, data = await b.http(method, path, query or {}, body, body_format)
+            try:
+                status, data = await b.http(method, path, query or {}, body, body_format)
+            except TimeoutError as e:                 # ส่งให้หน้าเว็บแล้วแต่ไม่ได้ผลกลับมา
+                if method != "GET":
+                    raise OutcomeUnknown(str(e) or "หน้าเว็บไม่ตอบ") from e
+                raise
             log.info("API(browser)[%s] %s %s -> %s", self.agent.name, method, path, status)
+            if status <= 0:                           # หน้าเว็บเรียกแล้วแต่ไม่ได้คำตอบจากระบบ (เน็ตหลุด / กำลังปิดหน้า)
+                reason = data.get("message") if isinstance(data, dict) else None
+                reason = str(reason or "หน้าเว็บไม่ได้รับคำตอบจากระบบ")
+                raise OutcomeUnknown(reason) if method != "GET" else UpstreamError(reason)
             return status, data
         return await self.agent.request(method, path, query, body, body_format, self.token)
 

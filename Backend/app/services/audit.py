@@ -15,7 +15,8 @@
   rejected   กฎความปลอดภัยไม่ให้ทำ (rule บอกว่ากฎไหน ดู RULES)
   succeeded  ระบบทำรายการสำเร็จ
   failed     ระบบทำรายการไม่สำเร็จ หรือทำไม่ได้หลังยืนยัน (detail บอกเหตุผล)
-บันทึกผลหลังส่งให้ระบบแล้ว (succeeded / failed) ไม่สำเร็จ = ไม่กระทบผลที่ผู้ใช้เห็น (ลง log ของเซิร์ฟเวอร์แทน)
+  unknown    ส่งแล้วแต่ไม่ได้รับผล เช่น ผู้ใช้ปิดหน้าเว็บ หมดเวลา หรือเซิร์ฟเวอร์หยุดระหว่างส่ง (ต้องตรวจในระบบเอง)
+บันทึกผลหลังส่งให้ระบบแล้ว (succeeded / failed / unknown) ไม่สำเร็จ = ไม่กระทบผลที่ผู้ใช้เห็น (ลง log ของเซิร์ฟเวอร์แทน)
 """
 import json
 import logging
@@ -36,7 +37,8 @@ PATH = Path(env("AUDIT_LOG_PATH") or "data/audit.jsonl")
 if not PATH.is_absolute():          # ทางแบบสัมพัทธ์นับจากโฟลเดอร์ Backend ไม่ใช่โฟลเดอร์ที่สั่งรัน
     PATH = BASE_DIR / PATH
 
-STATUSES = frozenset({"pending", "confirmed", "cancelled", "expired", "rejected", "succeeded", "failed"})
+STATUSES = frozenset({"pending", "confirmed", "cancelled", "expired", "rejected", "succeeded", "failed",
+                      "unknown"})
 RULES = {
     "schema": "พารามิเตอร์ไม่ตรงกับ schema ของ action / ขาดข้อมูลที่จำเป็น",
     "unseen_ids": "R6 ใช้ id ที่ไม่ได้มาจากผลการอ่าน (เดา id)",
@@ -45,6 +47,11 @@ RULES = {
     "check": "hook check ของ sub agent ไม่ให้ทำ (ต้องบอกผู้ใช้)",
     "check_retry": "hook check ของ sub agent ให้โมเดลแก้พารามิเตอร์แล้วส่งใหม่",
     "target_not_found": "ระบบไม่พบรายการตาม id ที่ระบุ",
+    "blocked": "policy ของ sub agent ห้ามใช้ action นี้",
+    "not_owner": "R2 ผู้ที่กดยืนยันหรือยกเลิกไม่ใช่เจ้าของรายการ",
+    "path": "R8 ค่าใน URL พาออกนอก endpoint ที่อนุญาต",
+    "origin": "R8 เรียกจากเว็บไซต์ที่ไม่ได้รับอนุญาต",
+    "false_claim": "R9 โมเดลอ้างว่าทำสำเร็จหรือให้กดยืนยัน ทั้งที่ไม่มีรายการรอยืนยัน",
 }
 
 # ชื่อช่องที่เป็นความลับ (เทียบทั้งชื่อ ไม่สนตัวพิมพ์) เช่น password, accessToken, set-cookie, api_key
@@ -156,19 +163,27 @@ def trail(request_id: str) -> list[dict]:
     return [e for e in read() if e.get("id") == request_id]
 
 
+# สถานะที่ค้างจากก่อนรีสตาร์ท -> (สถานะที่บันทึกปิดท้าย, เหตุผล)
+_UNFINISHED = {
+    "pending": ("expired", "เซิร์ฟเวอร์รีสตาร์ทก่อนผู้ใช้ยืนยัน"),
+    "confirmed": ("unknown", "เซิร์ฟเวอร์หยุดก่อนบันทึกผล ระบบอาจทำรายการนี้ไปแล้ว"),
+}
+
+
 def expire_unfinished() -> int:
     """ตอนเปิดเซิร์ฟเวอร์: งานรอยืนยันอยู่ในหน่วยความจำ รีสตาร์ทแล้วหาย
     คำขอที่สถานะล่าสุดยังเป็น pending จึงถูกบันทึกเพิ่มเป็น expired (ไม่แก้บรรทัดเดิม)
-    คำขอที่ค้างที่ confirmed (เซิร์ฟเวอร์หยุดระหว่างส่ง) ไม่รู้ผลจริง จึงไม่เดาให้"""
+    คำขอที่ค้างที่ confirmed (เซิร์ฟเวอร์หยุดระหว่างส่ง) ไม่รู้ผลจริง จึงบันทึกเป็น unknown ไม่เดาให้"""
     last: dict[str, dict] = {}
     for e in read():
-        if e.get("id"):
+        if e.get("id") and e.get("status") != "rejected":     # คนอื่นกดยืนยันแล้วถูกปฏิเสธ ไม่ได้ปิดคำขอ
             last[e["id"]] = e
     n = 0
     for e in last.values():
-        if e.get("status") == "pending":
+        closing = _UNFINISHED.get(e.get("status"))
+        if closing:
             fields = {k: e.get(k, "") for k in ("id", "tenant", "user", "agent", "tool", "risk")}
-            n += record_quietly("expired", detail="เซิร์ฟเวอร์รีสตาร์ทก่อนผู้ใช้ยืนยัน", **fields)
+            n += record_quietly(closing[0], detail=closing[1], **fields)
     if n:
-        log.info("AUDIT expired %d pending request(s) left from before restart", n)
+        log.info("AUDIT closed %d request(s) left unfinished from before restart", n)
     return n

@@ -356,11 +356,13 @@ class SubAgentToolset:
             name, args = CALL_ACTION, {"action_id": name, "args": inner}
 
         if name != CALL_ACTION:
+            self._reject_blocked(ctx, name, args.get("args", args))
             return f"ไม่รู้จักเครื่องมือ {name}", True
 
         action = cat.actions.get(args.get("action_id", ""))
         if action is None:
             hint = " ให้ค้นด้วย search_actions" if cat.use_search else " ใช้ได้เฉพาะ id ในรายการ"
+            self._reject_blocked(ctx, args.get("action_id"), args.get("args"))
             return "ไม่มี action นี้" + hint, True
         call_args = args.get("args") or {}
         if not isinstance(call_args, dict):
@@ -371,6 +373,11 @@ class SubAgentToolset:
             self._reject(ctx, action.id, action.risk, call_args, "schema", "; ".join(errors))
             hint = "" if action.id in self.described else " ให้เรียก describe_actions ดู args_schema ก่อน"
             return "พารามิเตอร์ไม่ถูกต้อง: " + "; ".join(errors) + hint, True
+
+        unsafe = cat.unsafe_path_args(action, call_args)
+        if unsafe:
+            self._reject(ctx, action.id, action.risk, call_args, "path", f"ค่าใน URL ใช้ไม่ได้: {', '.join(unsafe)}")
+            return f"ค่า {', '.join(unsafe)} ใช้ใน URL ไม่ได้ ให้ใช้ค่าจริงจากผลของ action ระดับ read", True
 
         unseen = self._unseen_ids(action, call_args)
         if unseen:
@@ -482,6 +489,17 @@ class SubAgentToolset:
         audit.record_quietly("rejected", id=audit.new_id(), tenant=ctx.tenant_id, user=ctx.owner,
                              agent=self.agent.name, tool=tool, risk=risk, args=args, rule=rule,
                              detail=detail or audit.RULES[rule], scrub=(ctx.token,))
+
+    def _reject_blocked(self, ctx: AgentCtx, action_id, args) -> None:
+        """โมเดลเรียก action ที่มีจริงแต่ policy ห้ามใช้ (ชื่อที่โมเดลแต่งขึ้นเองไม่ใช่คำขอจริง ไม่บันทึก)"""
+        risk = self.catalog.blocked.get(action_id) if isinstance(action_id, str) else None
+        if risk is not None:
+            self._reject(ctx, action_id, risk, args if isinstance(args, dict) else {}, "blocked")
+
+    def reject_reply(self, reply: str, ctx: AgentCtx) -> None:
+        """บันทึกคำตอบที่ถูกปฏิเสธเพราะอ้างว่าทำสำเร็จทั้งที่ไม่มีรายการรอยืนยัน (กฎ R9)"""
+        self._reject(ctx, "(reply)", "write", {}, "false_claim",
+                     f"{audit.RULES['false_claim']}: {_short(reply, 200)}")
 
     # ---- กันโมเดลเดา id: id ที่ส่งไปต้องเคยปรากฏในผลการอ่านของ session นี้
 

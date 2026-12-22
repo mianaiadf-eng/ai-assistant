@@ -95,7 +95,9 @@ def result_text(data) -> str:
 class Catalog:
     def __init__(self, spec: dict, policy: dict | None = None, search_threshold: int = 40):
         self.base_path = server_base_path(spec)
-        self.actions: dict[str, Action] = build_actions(spec, policy)
+        # action ที่มีจริงแต่ policy ห้ามใช้ -> ระดับความเสี่ยง (โมเดลไม่เห็น ใช้บันทึก audit log เมื่อถูกเรียก)
+        self.blocked: dict[str, str] = {}
+        self.actions: dict[str, Action] = build_actions(spec, policy, self.blocked)
         self.title = spec.get("info", {}).get("title", "")
         self.index = ActionIndex(self.actions, (policy or {}).get("synonyms"))
         # ช่องที่ชื่อเหมือน id แต่เป็นข้อความอิสระ (ไม่ใช่การอ้างถึงข้อมูลในระบบ) กฎห้ามเดา id จึงไม่ตรวจ
@@ -170,11 +172,21 @@ class Catalog:
                 errors.append(f"{p.name} ต้องเป็นค่าใดค่าหนึ่งใน {enum}")
         return errors
 
+    @staticmethod
+    def unsafe_path_args(action: Action, args: dict) -> list[str]:
+        """พารามิเตอร์ใน URL ที่จะพา request ออกนอก endpoint นี้ ("." และ ".." ไม่ถูก quote
+        และเบราว์เซอร์/HTTP client ตัดทิ้งเป็น path ชั้นบน เช่น /tickets/.. -> /) (กฎ R8)"""
+        return [p.name for p in action.params
+                if p.location == "path" and str(args.get(p.name)).strip() in (".", "..")]
+
     # ------------------------------------------------------------ เรียก API
 
     def request_parts(self, action: Action, args: dict):
         """คืน (path เทียบกับ base_url, query, body)"""
         args = {**action.defaults, **args}  # ค่าเริ่มต้นจาก policy (ช่องที่ spec บอกไม่ครบ)
+        unsafe = self.unsafe_path_args(action, args)
+        if unsafe:
+            raise UpstreamError(f"ค่า {', '.join(unsafe)} ใช้ใน URL ไม่ได้")
         path = action.path
         query, body = {}, {}
         for p in action.params:

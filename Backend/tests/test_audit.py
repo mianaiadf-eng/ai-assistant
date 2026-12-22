@@ -7,10 +7,13 @@ import json
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
+from app import security
 from app.auth import vault
-from app.core import orchestrator
-from app.errors import AuditUnavailable, UpstreamError, describe_error
+from app.core import llm, orchestrator
+from app.errors import AuditUnavailable, OutcomeUnknown, UpstreamError, describe_error
+from app.hub.ws import Connection
 from app.services import audit, pending
 from app.services.turns import owner_of
 from app.subagent import registry
@@ -402,3 +405,283 @@ def test_unknown_status_or_rule_is_a_bug():
         audit.record("done", id="a", tenant="t", user="u", agent="x", tool="y", risk="write")
     with pytest.raises(ValueError):
         audit.record("rejected", id="a", tenant="t", user="u", agent="x", tool="y", risk="write", rule="nope")
+
+
+# ------------------------------------------------------------------ คำขอที่กฎปฏิเสธก่อนถึงขั้นยืนยัน
+
+def only_entry() -> dict:
+    es = entries()
+    assert len(es) == 1, es
+    return es[0]
+
+
+@pytest.fixture
+def tagdemo():
+    """ระบบที่พารามิเตอร์ใน URL ไม่ใช่ id (กฎ R6 จึงไม่ตรวจ)"""
+    reqs: list = []
+    spec = {"paths": {"/tags/{tag}": {"delete": {"operationId": "deleteTag", "parameters": [
+        {"name": "tag", "in": "path", "required": True, "schema": {"type": "string"}}]}}}}
+    return make_agent(reqs, spec=spec, name="tagdemo"), reqs
+
+
+@pytest.mark.parametrize("policy", [{"blocked": ["deleteCard"]}, {"blocked_tags": ["Cards"]},
+                                    {"readonly_tags": ["Cards"]}])
+@pytest.mark.parametrize("direct", [False, True])
+def test_rejected_when_policy_blocks_the_action(policy, direct):
+    reqs: list = []
+    agent = make_agent(reqs, policy=policy)
+    ctx = Ctx("t1", TOKEN, agent=agent)
+    call = ("deleteCard", {"id": "c1"}) if direct else (
+        "call_action", {"action_id": "deleteCard", "args": {"id": "c1"}})
+    _, err = run(SubAgentToolset(agent, seen_ids={"c1"}).run(*call, ctx))
+    e = only_entry()
+    assert err and ctx.pending is None and reqs == []
+    assert (e["status"], e["rule"], e["tool"], e["risk"], e["args"]) == (
+        "rejected", "blocked", "deleteCard", "destructive", {"id": "c1"})
+
+
+def test_blocked_reads_and_invented_actions_are_not_logged(demo):
+    agent, _ = demo
+    assert ask(agent, "getUsers", {})[2]            # มีจริงแต่ถูกห้าม เป็นงานอ่าน
+    assert ask(agent, "dropDatabase", {})[2]        # โมเดลแต่งชื่อเอง
+    assert entries() == []
+
+
+def test_rejected_when_someone_else_confirms_or_cancels(demo):
+    agent, reqs = demo
+    ctx, _, _ = ask(agent, "deleteCard", {"id": "c1"})
+    assert pending.take(ctx.pending.id, "t1", "other-user-token") is None
+    assert orchestrator.cancel(ctx.pending.id, "t1", "other-user-token") is False
+    trail = audit.trail(only_request())
+    assert [(e["status"], e.get("rule")) for e in trail] == [
+        ("pending", None), ("rejected", "not_owner"), ("rejected", "not_owner")]
+    assert trail[1]["user"] == owner_of("t1", "other-user-token") != OWNER
+    assert "other-user-token" not in audit.PATH.read_text(encoding="utf-8")
+    assert not [r for r in reqs if r[0] == "DELETE"]
+    # การถูกปฏิเสธไม่ปิดคำขอ: รีสตาร์ทแล้วยังถูกบันทึกว่าหมดอายุ ในชื่อเจ้าของเดิม
+    assert audit.expire_unfinished() == 1
+    assert (entries()[-1]["status"], entries()[-1]["user"]) == ("expired", OWNER)
+
+
+@pytest.mark.parametrize("value", ["..", "."])
+def test_rejected_when_value_would_leave_the_endpoint(tagdemo, value):
+    agent, reqs = tagdemo
+    ctx, _, err = ask(agent, "deleteTag", {"tag": value})
+    assert err and ctx.pending is None and reqs == []
+    assert (only_entry()["rule"], only_entry()["tool"]) == ("path", "deleteTag")
+    with pytest.raises(UpstreamError):              # ด่านที่สอง ตอนประกอบ URL
+        agent.catalog.request_parts(agent.catalog.actions["deleteTag"], {"tag": value})
+
+
+@pytest.fixture
+def site(monkeypatch):
+    monkeypatch.setitem(security.TENANTS, "t1", {"public_key": "pk_t1", "allowed_origins": ["http://ok"]})
+    monkeypatch.setattr(security, "_origin_log", {"start": 0.0, "seen": set()})
+
+
+def bad_origin(origin):
+    with pytest.raises(HTTPException) as e:
+        security.check_access("pk_t1", origin, "t1")
+    assert e.value.status_code == 403
+
+
+def test_rejected_origin_is_logged_without_the_key(site):
+    security.check_access("pk_t1", "http://ok", "t1")
+    assert entries() == []
+    bad_origin("http://evil")
+    e = only_entry()
+    assert (e["status"], e["rule"], e["tenant"]) == ("rejected", "origin", "t1") and "http://evil" in e["detail"]
+    assert "pk_t1" not in audit.PATH.read_text(encoding="utf-8")
+
+
+def test_rejected_origins_cannot_flood_the_log(site, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(security.time, "monotonic", lambda: now[0])
+    for _ in range(50):
+        bad_origin("http://evil")
+    assert len(entries()) == 1                      # ต้นทางเดิมบันทึกครั้งเดียว
+    for i in range(100):
+        bad_origin(f"http://evil{i}")
+    assert len(entries()) == security.ORIGIN_LOG_MAX
+    now[0] += security.ORIGIN_LOG_WINDOW
+    bad_origin("http://evil")
+    assert len(entries()) == security.ORIGIN_LOG_MAX + 1
+
+
+@pytest.mark.parametrize("reply", ["ลบการ์ดเรียบร้อยแล้ว", "กรุณากดยืนยันในป๊อปอัป"])
+def test_false_claim_is_logged(demo, monkeypatch, reply):
+    monkeypatch.setitem(registry.TENANTS, "t1", {"agents": ["auditdemo"]})
+
+    async def lying_model(history, user_msg, toolset, ctx):
+        return reply
+    monkeypatch.setattr(llm, "run_tools", lying_model)
+    r = run(orchestrator.chat("t1", TOKEN, "ลบการ์ด c1"))
+    assert r.reply != reply
+    e = only_entry()
+    assert (e["status"], e["rule"], e["agent"]) == ("rejected", "false_claim", "auditdemo") and reply in e["detail"]
+
+
+def test_false_claim_corrected_by_the_model_is_logged_once(demo, monkeypatch):
+    """โมเดลอ้างผิดครั้งแรกแล้วแก้ตัวได้: ผู้ใช้ไม่เห็นคำตอบแรก แต่ log มี"""
+    from types import SimpleNamespace as NS
+    agent, _ = demo
+    replies = iter(["ลบเรียบร้อยแล้ว", "ไม่พบการ์ดนี้"])
+
+    async def create(**kw):
+        return NS(choices=[NS(message=NS(tool_calls=None, content=next(replies)))])
+    monkeypatch.setattr(llm, "_get_openai", lambda: NS(chat=NS(completions=NS(create=create))))
+    monkeypatch.setattr(llm, "LLM_MODEL", "m")
+    ctx = Ctx("t1", TOKEN, agent=agent)
+    assert run(llm._run_openai([], "ลบการ์ด", SubAgentToolset(agent), ctx)) == "ไม่พบการ์ดนี้"
+    assert only_entry()["rule"] == "false_claim"
+
+
+# ------------------------------------------------------------------ ปิดหน้าเว็บ / ไม่ได้รับผลหลังยืนยัน
+
+class PageWS:
+    def __init__(self):
+        self.sent: list[dict] = []
+
+    async def send_json(self, event):
+        self.sent.append(event)
+
+
+async def until(cond):
+    for _ in range(200):
+        if cond():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("รอนานเกินไป")
+
+
+async def confirm_on_page(action_id) -> tuple[Connection, PageWS]:
+    ws = PageWS()
+    conn = Connection(ws, "t1")
+    conn.user_token, conn.owner = TOKEN, OWNER
+    await conn.handle({"type": "confirm", "req_id": "r", "action_id": action_id})
+    return conn, ws
+
+
+def test_page_closed_while_server_is_calling_still_logs_the_real_result(demo):
+    agent, reqs = demo
+    ctx, _, _ = ask(agent, "deleteCard", {"id": "c1"})
+
+    async def main():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(request):
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json={})
+        agent.transport = httpx.MockTransport(slow)
+        conn, _ = await confirm_on_page(ctx.pending.id)
+        await started.wait()
+        conn.close()
+        release.set()
+        await conn.job
+    run(main())
+    assert statuses(only_request()) == ["pending", "confirmed", "succeeded"]
+
+
+def test_page_closed_while_page_is_calling_logs_unknown_at_once(demo, monkeypatch):
+    agent, reqs = demo
+    monkeypatch.setitem(registry.TENANTS, "t1", {"host_agent": "auditdemo"})
+    ctx, _, _ = ask(agent, "deleteCard", {"id": "c1"})
+
+    async def main():
+        conn, ws = await confirm_on_page(ctx.pending.id)
+        await until(lambda: any(e["type"] == "call" and e["method"] == "DELETE" for e in ws.sent))
+        conn.close()
+        await asyncio.wait_for(conn.job, 2)         # ไม่ต้องรอจนครบ CALL_TIMEOUT
+    run(main())
+    assert statuses(only_request()) == ["pending", "confirmed", "unknown"]
+    assert "ก่อนสั่งซ้ำ" in entries()[-1]["detail"]
+
+
+def test_page_closed_before_the_command_was_sent_is_a_failure(demo, monkeypatch):
+    agent, _ = demo
+    monkeypatch.setitem(registry.TENANTS, "t1", {"host_agent": "auditdemo"})
+    ctx, _, _ = ask(agent, "deleteCard", {"id": "c1"})
+
+    async def main():
+        conn, ws = await confirm_on_page(ctx.pending.id)
+        conn.close()                                # งานยังไม่ทันเริ่ม
+        await asyncio.wait_for(conn.job, 2)
+        assert not [e for e in ws.sent if e["type"] == "call"]
+    run(main())
+    assert statuses(only_request()) == ["pending", "confirmed", "failed"]
+
+
+def test_page_closed_during_chat_still_stops_the_chat(monkeypatch):
+    async def main():
+        async def chat(*a):
+            await asyncio.sleep(60)
+        monkeypatch.setattr(orchestrator, "chat", chat)
+        conn = Connection(PageWS(), "t1")
+        conn.user_token, conn.owner = TOKEN, OWNER
+        await conn.handle({"type": "chat", "req_id": "r", "message": "x"})
+        await asyncio.sleep(0)
+        conn.close()
+        with pytest.raises(asyncio.CancelledError):
+            await conn.job
+    run(main())
+
+
+def test_page_got_no_answer_from_the_system_is_unknown(demo, monkeypatch):
+    """widget ส่ง status 0 เมื่อ fetch ล้มเหลว (คำสั่งอาจถึงระบบแล้ว)"""
+    agent, _ = demo
+    monkeypatch.setitem(registry.TENANTS, "t1", {"host_agent": "auditdemo"})
+    ctx, _, _ = ask(agent, "deleteCard", {"id": "c1"})
+
+    async def main():
+        conn, ws = await confirm_on_page(ctx.pending.id)
+        await until(lambda: any(e["type"] == "call" for e in ws.sent))
+        call = next(e for e in ws.sent if e["type"] == "call")
+        await conn.handle({"type": "call_result", "call_id": call["call_id"], "status": 0,
+                           "body": {"message": "Failed to fetch"}})
+        await conn.job
+        assert ws.sent[-1]["type"] == "error" and "ไม่ทราบผล" in ws.sent[-1]["detail"]
+    run(main())
+    assert statuses(only_request())[-1] == "unknown"
+
+
+@pytest.mark.parametrize("error,status", [(httpx.ReadTimeout, "unknown"), (httpx.RemoteProtocolError, "unknown"),
+                                          (httpx.ConnectError, "failed"), (httpx.ConnectTimeout, "failed")])
+def test_lost_connection_is_unknown_only_if_the_command_may_have_arrived(demo, error, status):
+    agent, _ = demo
+    ctx, _, _ = ask(agent, "deleteCard", {"id": "c1"})
+
+    def broken(request):
+        raise error("x", request=request)
+    agent.transport = httpx.MockTransport(broken)
+    with pytest.raises(UpstreamError) as e:
+        run(orchestrator.confirm(pending.take(ctx.pending.id, "t1", TOKEN), "t1", TOKEN))
+    assert isinstance(e.value, OutcomeUnknown) is (status == "unknown")
+    assert statuses(only_request()) == ["pending", "confirmed", status]
+
+
+def test_job_killed_by_server_shutdown_is_unknown(demo):
+    agent, _ = demo
+    ctx, _, _ = ask(agent, "deleteCard", {"id": "c1"})
+
+    async def main():
+        started = asyncio.Event()
+
+        async def hang(request):
+            started.set()
+            await asyncio.sleep(60)
+        agent.transport = httpx.MockTransport(hang)
+        conn, _ = await confirm_on_page(ctx.pending.id)
+        await started.wait()
+        conn.job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await conn.job
+    run(main())
+    assert statuses(only_request()) == ["pending", "confirmed", "unknown"]
+
+
+def test_confirmed_left_from_a_crash_becomes_unknown_on_restart():
+    audit.record("confirmed", id="a", tenant="t1", user=OWNER, agent="x", tool="y", risk="write")
+    assert audit.expire_unfinished() == 1
+    assert statuses("a") == ["confirmed", "unknown"]
+    assert audit.expire_unfinished() == 0

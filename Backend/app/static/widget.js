@@ -550,7 +550,8 @@
       try { data = text ? JSON.parse(text) : {}; } catch (e) {}
       return { status: r.status, body: data };
     } catch (e) {
-      return { status: 503, body: { message: "เรียกระบบหลักไม่สำเร็จ: " + e.message } };
+      // status 0 = ไม่ได้คำตอบ (คำสั่งอาจถึงระบบแล้ว) เซิร์ฟเวอร์จะไม่สรุปว่าสำเร็จหรือล้มเหลว
+      return { status: 0, body: { message: "เรียกระบบหลักไม่สำเร็จ: " + e.message } };
     }
   }
 
