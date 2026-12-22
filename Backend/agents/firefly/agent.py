@@ -31,6 +31,8 @@ AGENT = SubAgent(
     adapt=rules.adapt,
     present=rules.present,
     summarize=rules.summarize,
+    prepare=rules.prepare,   # แก้รายการแยกจ่าย: เติมส่วนที่ไม่ได้แตะ, group_title และบัญชีร่วม จาก Firefly
+    check=rules.check,       # ปฏิเสธสิ่งที่เติมให้ไม่ได้ (Firefly ลบส่วนที่ไม่ได้อ้างถึง / ส่วนใหม่หายเงียบ)
     examples=[
         "เดือนนี้ใช้เงินไปกับหมวดไหนบ้าง",
         "บันทึกรายจ่าย ข้าวมันไก่ 50 บาท จากบัญชีกสิกร หมวดอาหาร",
@@ -50,6 +52,8 @@ AGENT = SubAgent(
                               "available_budgets"],
             # ลบ journal เดี่ยว ๆ ทำให้รายการที่แยกหลายส่วนเหลือครึ่งเดียว ใช้ deleteTransaction แทน
             "blocked": ["deleteTransactionJournal"],
+            # ช่องที่ชื่อเหมือน id แต่เป็นข้อความอิสระของผู้ใช้ ไม่ใช่การอ้างถึงข้อมูลในระบบ (กฎห้ามเดา id ไม่ตรวจ)
+            "not_ids": ["external_id", "sepa_ct_id", "sepa_batch_id"],
             # กันบันทึกรายการซ้ำ (ไม่แสดงในกล่องยืนยัน)
             "defaults": {"storeTransaction": {"error_if_duplicate_hash": True}},
             "synonyms": {
