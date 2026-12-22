@@ -4,6 +4,7 @@
 - HTTP /auth/link /auth/unlink /agents auth กลาง: ผูกบัญชีระบบอื่น และดูสถานะ
 - GET /health /widget.js /playground /widget/config/{tenant}"""
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
@@ -20,7 +21,7 @@ from app.schemas import (
     LinkRequest, TurnCall, TurnResult, UnlinkRequest, UserRef,
 )
 from app.security import authorize, validate_tenants, widget_config
-from app.services import pending, turns
+from app.services import audit, pending, turns
 from app.services.turns import owner_of
 from app.subagent import registry
 
@@ -29,7 +30,15 @@ log = logging.getLogger("assistant")
 
 validate_tenants()   # tenants.json ตั้งผิด = เปิดเซิร์ฟเวอร์ไม่ขึ้น พร้อมบอกว่าผิดตรงไหน
 
-app = FastAPI(title="AI Assistant (Plug-in)", version="0.4.0")
+
+@asynccontextmanager
+async def lifespan(_app):
+    # งานรอยืนยันอยู่ในหน่วยความจำ: คำขอที่ค้าง pending จากก่อนรีสตาร์ท บันทึกเป็น expired ใน audit log
+    audit.expire_unfinished()
+    yield
+
+
+app = FastAPI(title="AI Assistant (Plug-in)", version="0.4.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

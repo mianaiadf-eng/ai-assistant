@@ -14,8 +14,9 @@ import uuid
 from app.auth import vault
 from app.core import llm
 from app.core.router import route
+from app.errors import AuditUnavailable
 from app.schemas import AgentInfo, ChatResponse, ConfirmResponse
-from app.services import bridge, pending
+from app.services import audit, bridge, pending
 from app.services.turns import owner_of
 from app.subagent import registry
 from app.subagent.base import AgentCtx, SubAgent
@@ -132,17 +133,28 @@ def _note(rec, text: str) -> None:
 
 
 async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
-    """ทำงานที่ผู้ใช้กดยืนยัน ใน sub agent เจ้าของงาน (rec มาจาก pending.take แล้ว)"""
+    """ทำงานที่ผู้ใช้กดยืนยัน ใน sub agent เจ้าของงาน (rec มาจาก pending.take แล้ว)
+    audit: บันทึก confirmed ให้ได้ก่อนส่งให้ระบบ (ไม่ได้ = ไม่ส่ง) แล้วบันทึกผล succeeded / failed
+    (บันทึกผลไม่ได้ ไม่เปลี่ยนสิ่งที่ผู้ใช้เห็น เพราะระบบทำรายการไปแล้วจริง)"""
     agent = registry.get_agent(rec.agent)
+    who = {**audit.of_pending(rec), "scrub": (user_token,)}
+    try:
+        audit.record("confirmed", **who)
+    except AuditUnavailable:
+        _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ระบบบันทึกประวัติไม่ได้ จึงยังไม่ได้ทำ ยังไม่มีการเปลี่ยนแปลง")
+        raise
     ctx = make_ctx(agent, tenant_id, user_token)
     if ctx is None:
+        audit.record_quietly("failed", detail="บัญชีของระบบนี้หมดอายุหรือถูกยกเลิกการผูก ไม่ได้ส่งให้ระบบ", **who)
         _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ทำไม่ได้เพราะบัญชี {agent.title} หมดอายุ ยังไม่มีการเปลี่ยนแปลง")
         raise PermissionError(f"บัญชี {agent.title} หมดอายุหรือถูกยกเลิกการผูก กรุณาผูกบัญชีใหม่")
     try:
         message = await execute_confirmed(agent, rec, ctx)
     except Exception as e:
+        audit.record_quietly("failed", detail=f"{type(e).__name__}: {e}", **who)
         _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ระบบทำไม่สำเร็จ: {e}")
         raise
+    audit.record_quietly("succeeded", detail=message, **who)
     _note(rec, f"ผู้ใช้กดยืนยันแล้ว และ{message} ข้อมูลในระบบเปลี่ยนไปแล้ว "
                "ข้อมูลที่อ่านไว้ก่อนหน้านี้ในบทสนทนาไม่เป็นปัจจุบัน")
     log.info("CONFIRMED agent=%s tool=%s risk=%s tenant=%s args=%s",
@@ -155,6 +167,7 @@ def cancel(action_id: str, tenant_id: str, user_token: str) -> bool:
     rec = pending.take(action_id, tenant_id, user_token)
     if rec is None:
         return False
+    audit.record_quietly("cancelled", scrub=(user_token,), **audit.of_pending(rec))
     _note(rec, f"ผู้ใช้กดยกเลิก “{rec.summary}” ไม่มีการเปลี่ยนแปลง")
     return True
 
