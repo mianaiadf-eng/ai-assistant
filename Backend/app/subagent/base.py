@@ -59,6 +59,12 @@ class OpenAPI:
     search_threshold: int = 40
 
 
+class Retry(str):
+    """เหตุผลจาก hook check ที่โมเดลแก้เองได้ (เช่น พารามิเตอร์ไม่ครบหรืออ้างผิดส่วน)
+    แกนกลางบอกให้โมเดลแก้แล้วเรียกใหม่ทันที ไม่ส่งไปให้ผู้ใช้ และไม่บันทึกเป็นงานที่ล้มเหลว
+    คืน str ธรรมดา = เรื่องที่ผู้ใช้ต้องรู้หรือต้องตัดสินใจ (แกนกลางให้โมเดลบอกผู้ใช้ตามข้อความ)"""
+
+
 class SubAgent:
     def __init__(
         self,
@@ -80,6 +86,7 @@ class SubAgent:
         check: "CheckHook | None" = None,
         adapt: "AdaptHook | None" = None,
         summarize: "SummarizeHook | None" = None,
+        prepare: "PrepareHook | None" = None,
         widget: dict | None = None,
     ):
         self.name = name
@@ -104,6 +111,9 @@ class SubAgent:
         self.adapt = adapt
         # รายละเอียดในกล่องยืนยันของ openapi action (ข้อความจากโค้ด แทนการแสดงพารามิเตอร์ดิบ)
         self.summarize = summarize
+        # เติม/ปรับพารามิเตอร์ของงานเขียนด้วยโค้ด (ค่าจากระบบจริง) ก่อน check และกล่องยืนยัน
+        # เช่น ช่องที่ระบบบังคับแต่โมเดลไม่ควรต้องเดา ค่าที่คืนคือสิ่งที่ผู้ใช้เห็นในกล่องยืนยันและถูกส่งจริง
+        self.prepare = prepare
         # ตัวอย่างคำสั่งที่ widget แสดงให้ผู้ใช้ลองพิมพ์ (แกนกลางไม่รู้ว่าแต่ละระบบทำอะไรได้)
         self.examples = tuple(examples)
         # เมื่อฝัง widget ในหน้าเว็บของระบบนี้: widget อ่าน session ของผู้ใช้จากไหน และเรียก API ของระบบอย่างไร
@@ -161,6 +171,18 @@ class SubAgent:
             return None
         return text.strip() if isinstance(text, str) and text.strip() else None
 
+    async def prepare_args(self, action: str, args: dict, ctx: "AgentCtx") -> dict:
+        """พารามิเตอร์หลังผ่าน hook prepare (ไม่มี hook / คืน None = ใช้ของเดิม)
+        hook พังให้ exception ไหลออกไป: แกนกลางไม่สร้างกล่องยืนยันจากพารามิเตอร์ที่เตรียมไม่สำเร็จ"""
+        if self.prepare is None:
+            return args
+        out = await self.prepare(action, dict(args or {}), ctx)
+        if out is None:
+            return args
+        if not isinstance(out, dict):
+            raise TypeError(f"prepare ของ {self.name} ต้องคืน dict หรือ None")
+        return out
+
     async def run_check(self, action: str, args: dict, ctx: "AgentCtx") -> str | None:
         """เหตุผลที่ยังทำ action นี้ไม่ได้ (hook check ของ agent) หรือ None
         hook พัง = ไม่ขวาง (ระบบปลายทางยังตรวจซ้ำตอนทำจริง)"""
@@ -171,7 +193,9 @@ class SubAgent:
         except Exception:
             log.exception("check hook error agent=%s action=%s", self.name, action)
             return None
-        return reason.strip() if isinstance(reason, str) and reason.strip() else None
+        if not isinstance(reason, str) or not reason.strip():
+            return None
+        return Retry(reason.strip()) if isinstance(reason, Retry) else reason.strip()
 
     # ------------------------------------------------------------ openapi
     def load_spec(self, spec: dict) -> None:
@@ -325,6 +349,8 @@ AdaptHook = Callable[[str, dict, Any], Any]
 SummarizeHook = Callable[[str, dict, "AgentCtx"], Awaitable["str | None"]]
 # check(action, args, ctx) -> เหตุผลที่ยังทำไม่ได้ (ข้อความถึงผู้ใช้) หรือ None = ทำต่อได้
 CheckHook = Callable[[str, dict, "AgentCtx"], Awaitable["str | None"]]
+# prepare(action, args, ctx) -> พารามิเตอร์ใหม่ หรือ None = ไม่เปลี่ยน
+PrepareHook = Callable[[str, dict, "AgentCtx"], Awaitable["dict | None"]]
 UI_TONES = ("info", "danger")
 
 

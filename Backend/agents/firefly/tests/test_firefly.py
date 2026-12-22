@@ -80,7 +80,8 @@ def test_adapt_gives_transaction_groups_a_name():
 def test_present_keeps_only_what_answers_the_user():
     out = rules.present("listTransaction", {}, flat(TX_LIST))
     assert out["items"] == [{
-        "id": "4", "date": "2026-12-21", "type": "withdrawal", "description": "ข้าวมันไก่",
+        "id": "4", "transaction_journal_id": "4",       # ใช้แก้/คงส่วนนี้ไว้ (ดู rules.plan_update)
+        "date": "2026-12-21", "type": "withdrawal", "description": "ข้าวมันไก่",
         "amount": "50", "currency_code": "THB", "source_name": "บัญชีกสิกร",
         "source_type": "Asset account", "destination_name": "ร้านข้าวมันไก่",
         "destination_type": "Expense account", "category_name": "อาหาร", "budget_name": "ค่าอาหาร"}]
@@ -307,7 +308,7 @@ def test_present_shows_journal_ids_of_split_groups():
     shown = rules.present("getTransaction", {"id": "10"}, flatten_jsonapi(SPLIT_GROUP))
     assert [s["transaction_journal_id"] for s in shown["item"]["splits"]] == ["21", "22"]
     single = rules.present("getTransaction", {"id": "4"}, flatten_jsonapi(SINGLE_GROUP))
-    assert "transaction_journal_id" not in single["item"]  # รายการส่วนเดียวไม่ต้องใช้ (ประหยัด token)
+    assert single["item"]["transaction_journal_id"] == "4"  # ใช้คงส่วนเดิมไว้ตอนเพิ่มส่วนใหม่
 
 
 def test_split_update_without_journal_id_is_refused(monkeypatch):
@@ -318,17 +319,7 @@ def test_split_update_without_journal_id_is_refused(monkeypatch):
     text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [{"amount": "350"}]})
     assert err and ctx.pending is None
     assert "21" in text and "22" in text                    # บอกโมเดลว่ามีส่วนไหนบ้าง
-    assert writes(reqs) == []
-
-
-def test_split_update_that_drops_another_split_is_refused(monkeypatch):
-    reqs = []
-    ts, ctx = firefly(monkeypatch, reqs)
-    read_accounts_and_groups(ts, ctx)
-    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
-        {"transaction_journal_id": "21", "amount": "350"}]})
-    assert err and ctx.pending is None
-    assert "22" in text and "ค่าเดินทาง" in text            # ส่วนที่จะถูกลบ
+    assert "call_action ใหม่" in text and "บอกผู้ใช้" not in text   # โมเดลแก้เองได้ ไม่ต้องรบกวนผู้ใช้
     assert writes(reqs) == []
 
 
@@ -376,18 +367,6 @@ def test_editing_one_split_keeps_the_others(monkeypatch):
     assert journals == {"21", "22"}                         # Firefly จะไม่ลบส่วนไหน
 
 
-def test_split_update_without_group_title_is_refused(monkeypatch):
-    """Firefly ตอบ 422 ถ้าส่งมากกว่าหนึ่งส่วนโดยไม่มี group_title (ตรวจกับ Firefly 6.7.21 จริงแล้ว)"""
-    reqs = []
-    ts, ctx = firefly(monkeypatch, reqs)
-    read_accounts_and_groups(ts, ctx)
-    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
-        {"transaction_journal_id": "21", "amount": "350"}, {"transaction_journal_id": "22"}]})
-    assert err and ctx.pending is None
-    assert "group_title" in text and "“ซื้อของตลาด”" in text      # บอกชื่อเดิมให้โมเดลส่งกลับมา
-    assert writes(reqs) == []
-
-
 def test_single_split_update_needs_no_journal_id(monkeypatch):
     """รายการส่วนเดียว: Firefly แก้ส่วนนั้นเสมอ (GroupUpdateService) ไม่ต้องระบุ journal"""
     reqs = []
@@ -406,3 +385,163 @@ def test_split_check_fails_closed_when_group_cannot_be_read(monkeypatch):
     text, err = call(ts, ctx, "updateTransaction", {"id": "10", "group_title": "ซื้อของตลาด", "transactions": [
         {"transaction_journal_id": "21", "amount": "350"}, {"transaction_journal_id": "22"}]})
     assert err and ctx.pending is None and writes(reqs) == []
+
+
+def confirm(ctx):
+    """กดยืนยันงานที่รออยู่ แล้วคืน body ของ PUT ที่ส่งให้ Firefly จริง"""
+    from app.services import pending
+    from app.subagent.toolset import execute_confirmed
+    rec = pending.take(ctx.pending.id, "t", "tok")
+    asyncio.run(execute_confirmed(ctx.agent, rec, AgentCtx(agent=ctx.agent, tenant_id="t",
+                                                            owner=owner_of("t", "tok"), token="tok")))
+
+
+def sent(reqs):
+    put = [b for m, p, b in reqs if m == "PUT"]
+    assert len(put) == 1
+    return put[0]
+
+
+def test_unmentioned_split_is_kept_and_title_filled_by_code(monkeypatch):
+    """โมเดลส่งแค่ส่วนที่แก้ ระบบเติมส่วนที่เหลือ (คงเดิม) และ group_title เดิมจาก Firefly ให้เอง"""
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+        {"transaction_journal_id": "21", "amount": "350"}]})
+    assert not err, text
+    assert "“ค่าอาหาร”: แก้เป็น 350" in ctx.pending.summary and "“ค่าเดินทาง” คงเดิม" in ctx.pending.summary
+    assert writes(reqs) == []
+    confirm(ctx)
+    body = sent(reqs)
+    assert body["transactions"] == [{"transaction_journal_id": "21", "amount": "350"},
+                                    {"transaction_journal_id": "22"}]
+    assert body["group_title"] == "ซื้อของตลาด"
+
+
+def test_add_split_to_split_group(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+        {"description": "ค่าน้ำ", "amount": "20", "destination_name": "ร้านน้ำ"}]})
+    assert not err, text
+    summary = ctx.pending.summary
+    assert "เพิ่มส่วนใหม่: รายจ่าย 20 “ค่าน้ำ” จาก บัญชีกสิกร → ร้านน้ำ" in summary
+    assert "“ค่าอาหาร” คงเดิม" in summary and "“ค่าเดินทาง” คงเดิม" in summary
+    confirm(ctx)
+    new, *kept = sent(reqs)["transactions"]
+    # type และบัญชีร่วม (ต้นทางของรายจ่าย) มาจากรายการเดิม: ขาดไป Firefly จะไม่สร้างส่วนใหม่โดยไม่แจ้ง
+    assert new == {"description": "ค่าน้ำ", "amount": "20", "destination_name": "ร้านน้ำ",
+                   "type": "withdrawal", "source_id": "1"}
+    assert kept == [{"transaction_journal_id": "21"}, {"transaction_journal_id": "22"}]
+
+
+def test_new_split_needs_its_own_side_or_model_asks(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+        {"description": "ค่าน้ำ", "amount": "20"}]})
+    assert err and ctx.pending is None
+    assert "destination_name" in text and "ถามผู้ใช้" in text and "call_action ใหม่" in text
+    assert writes(reqs) == []
+
+
+def test_add_split_to_single_split_transaction(monkeypatch):
+    """รายการส่วนเดียว (ยังไม่มีชื่อรายการ) กลายเป็นรายการแยกจ่าย: ต้องมีชื่อรายการจากผู้ใช้"""
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    new = {"description": "น้ำแข็ง", "amount": "10", "destination_name": "ร้านข้าวมันไก่"}
+    text, err = call(ts, ctx, "updateTransaction", {"id": "4", "transactions": [new, dict(new)]})
+    assert err and "group_title" in text and "ถามผู้ใช้" in text and ctx.pending is None
+    text, err = call(ts, ctx, "updateTransaction", {"id": "4", "group_title": "มื้อเที่ยง",
+                                                    "transactions": [new]})
+    # ส่งมาส่วนเดียวในรายการส่วนเดียว = แก้ส่วนนั้น (Firefly แก้ส่วนเดียวที่มีเสมอ)
+    assert not err and "แก้เป็น" in ctx.pending.summary
+
+
+def test_add_split_with_title_keeps_original_split(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "4", "group_title": "มื้อเที่ยง", "transactions": [
+        {"transaction_journal_id": "4"},
+        {"description": "น้ำแข็ง", "amount": "10", "destination_name": "ร้านข้าวมันไก่"}]})
+    assert not err, text
+    assert "ชื่อรายการเป็น “มื้อเที่ยง”" in ctx.pending.summary
+    assert "“ข้าวมันไก่” คงเดิม" in ctx.pending.summary and "เพิ่มส่วนใหม่" in ctx.pending.summary
+    confirm(ctx)
+    body = sent(reqs)
+    assert body["group_title"] == "มื้อเที่ยง"
+    assert body["transactions"][0] == {"transaction_journal_id": "4"}
+    assert body["transactions"][1]["type"] == "withdrawal" and body["transactions"][1]["source_id"] == "1"
+
+
+def test_changing_shared_account_or_type_of_split_group_goes_to_user(monkeypatch):
+    """Firefly เปลี่ยนบัญชีร่วมของทุกส่วนพร้อมกัน (ตรวจกับ Firefly จริงแล้ว) จึงไม่ทำผ่านผู้ช่วย"""
+    for change in ({"source_id": "2"}, {"source_name": "บัญชีออมทรัพย์"}, {"type": "deposit"}):
+        reqs = []
+        ts, ctx = firefly(monkeypatch, reqs)
+        read_accounts_and_groups(ts, ctx)
+        text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+            {"transaction_journal_id": "21", **change}]})
+        assert err and ctx.pending is None, change
+        assert "หน้าเว็บ Firefly" in text and "บอกผู้ใช้" in text, change   # ไม่ใช่ Retry
+        assert writes(reqs) == []
+
+
+def test_same_shared_account_by_name_is_fine(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+        {"description": "ค่าน้ำ", "amount": "20", "source_name": "บัญชีกสิกร", "destination_name": "ร้านน้ำ"}]})
+    assert not err, text
+    confirm(ctx)
+    new = sent(reqs)["transactions"][0]
+    assert new["source_id"] == "1" and "source_name" not in new
+
+
+def test_check_alone_refuses_unprepared_split_update():
+    """ถ้า prepare ไม่ได้ทำงาน (หรือเติมไม่ครบ) check ต้องไม่ปล่อยให้ส่วนเดิมถูกลบ"""
+    class Ctx:
+        async def http(self, method, path, query=None, body=None, body_format="json"):
+            return (200, SPLIT_GROUP) if path == "/api/v1/transactions/10" else (404, {})
+
+    reason = asyncio.run(rules.check("updateTransaction", {"id": "10", "transactions": [
+        {"transaction_journal_id": "21", "amount": "350"}]}, Ctx()))
+    assert reason and "ไม่ครบ" in reason
+
+
+def _group(type_, journals=(("21", "ก"), ("22", "ข")), title="กลุ่ม"):
+    shared = {"withdrawal": {"source": ("1", "บัญชีกสิกร")},
+              "deposit": {"destination": ("1", "บัญชีกสิกร")},
+              "transfer": {"source": ("1", "บัญชีกสิกร"), "destination": ("2", "บัญชีออมทรัพย์")}}[type_]
+    return rules.SplitGroup(title, type_, list(journals), shared)
+
+
+def test_plan_fills_shared_accounts_for_each_type():
+    """ตามที่ทดสอบกับ Firefly 6.7.21: รายรับ = ปลายทางร่วม (ส่วนใหม่ต้องมีต้นทาง), โอน = ร่วมทั้งสองฝั่ง"""
+    args, reason = rules.plan_update({"id": "9", "transactions": [
+        {"description": "ค่าจ้าง", "amount": "5", "source_name": "ลูกค้า"}]}, _group("deposit"))
+    assert reason is None
+    assert args["transactions"][0] == {"description": "ค่าจ้าง", "amount": "5", "source_name": "ลูกค้า",
+                                       "type": "deposit", "destination_id": "1"}
+    _, reason = rules.plan_update({"id": "9", "transactions": [
+        {"description": "ค่าจ้าง", "amount": "5"}]}, _group("deposit"))
+    assert isinstance(reason, rules.Retry) and "source_name" in reason
+    args, reason = rules.plan_update({"id": "9", "transactions": [
+        {"description": "โอนเพิ่ม", "amount": "5"}]}, _group("transfer"))
+    assert reason is None
+    assert args["transactions"][0]["source_id"] == "1" and args["transactions"][0]["destination_id"] == "2"
+
+
+def test_plan_is_idempotent():
+    g = _group("withdrawal")
+    once, r1 = rules.plan_update({"id": "9", "transactions": [
+        {"transaction_journal_id": "22", "amount": "1"},
+        {"description": "ใหม่", "amount": "2", "destination_name": "ร้าน"}]}, g)
+    twice, r2 = rules.plan_update(once, g)
+    assert r1 is None and r2 is None and twice == once

@@ -585,3 +585,81 @@ def test_nested_seen_ids_pass_and_policy_can_mark_free_text_ids():
         "lines": [{"product_id": "p1", "qty": 1, "external_id": "PO-2026-7"}]}}, ctx))
     assert not err, text
     assert ctx.pending is not None
+
+
+# ------------------------------------------------------------------ hook prepare และ Retry
+
+def test_prepare_fills_args_before_check_and_confirm():
+    """prepare เติมพารามิเตอร์ด้วยโค้ด (ค่าจากระบบ) ก่อน check / กล่องยืนยัน และค่านี้คือสิ่งที่ส่งจริงหลังยืนยัน"""
+    reqs, seen_by_check = [], []
+    ts, agent = toolset(reqs, seen_ids={"l1"})
+
+    async def prepare(action, args, ctx):
+        return {**args, "kind": "a"} if action == "createCard" else None
+
+    async def check(action, args, ctx):
+        seen_by_check.append(dict(args))
+        return None
+
+    agent.prepare, agent.check = prepare, check
+    ctx = Ctx("t1", "tok", agent=agent)
+    text, err = run(ts.run("call_action", {"action_id": "createCard",
+                                           "args": {"listId": "l1", "name": "n"}}, ctx))
+    assert not err, text
+    assert seen_by_check == [{"listId": "l1", "name": "n", "kind": "a"}]
+    rec = pending.take(ctx.pending.id, "t1", "tok")
+    assert rec.args["args"] == {"listId": "l1", "name": "n", "kind": "a"}
+
+
+def test_prepare_error_or_invalid_result_never_reaches_confirm():
+    for bad in ("raise", "invalid"):
+        reqs = []
+        ts, agent = toolset(reqs, seen_ids={"l1"})
+
+        async def prepare(action, args, ctx, bad=bad):
+            if bad == "raise":
+                raise RuntimeError("boom")
+            return {**args, "hack": 1}
+
+        agent.prepare = prepare
+        ctx = Ctx("t1", "tok", agent=agent)
+        text, err = run(ts.run("call_action", {"action_id": "createCard",
+                                               "args": {"listId": "l1", "name": "n"}}, ctx))
+        assert err and ctx.pending is None, bad
+        assert not [r for r in reqs if r[0] != "GET"]
+
+
+def test_retry_reason_asks_model_to_fix_itself_not_the_user():
+    from app.subagent.base import Retry
+    reqs = []
+    ts, agent = toolset(reqs, seen_ids={"l1"})
+
+    async def check(action, args, ctx):
+        return Retry("ต้องใส่ kind") if "kind" not in args else None
+
+    agent.check = check
+    ctx = Ctx("t1", "tok", agent=agent)
+    text, err = run(ts.run("call_action", {"action_id": "createCard",
+                                           "args": {"listId": "l1", "name": "n"}}, ctx))
+    assert err and ctx.pending is None
+    assert "ต้องใส่ kind" in text and "call_action ใหม่" in text
+    assert "บอกผู้ใช้" not in text
+    assert not [a for a in ctx.actions if a.phase == "failed"]   # แก้เองได้ ไม่ขึ้นเป็นงานล้มเหลวในแชต
+    text, err = run(ts.run("call_action", {"action_id": "createCard",
+                                           "args": {"listId": "l1", "name": "n", "kind": "a"}}, ctx))
+    assert not err and ctx.pending is not None                    # ส่งใหม่ถูกแล้วผ่าน
+
+
+def test_plain_check_reason_still_goes_to_the_user():
+    reqs = []
+    ts, agent = toolset(reqs, seen_ids={"l1"})
+
+    async def check(action, args, ctx):
+        return "ลิสต์นี้ถูกล็อก"
+
+    agent.check = check
+    ctx = Ctx("t1", "tok", agent=agent)
+    text, err = run(ts.run("call_action", {"action_id": "createCard",
+                                           "args": {"listId": "l1", "name": "n"}}, ctx))
+    assert err and "ลิสต์นี้ถูกล็อก" in text and "บอกผู้ใช้" in text
+    assert [a for a in ctx.actions if a.phase == "failed"]

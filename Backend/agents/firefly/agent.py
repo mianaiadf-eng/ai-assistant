@@ -31,7 +31,8 @@ AGENT = SubAgent(
     adapt=rules.adapt,
     present=rules.present,
     summarize=rules.summarize,
-    check=rules.check,       # แก้รายการแยกจ่าย: ต้องระบุทุกส่วน ไม่งั้น Firefly ลบส่วนที่ไม่ได้อ้างถึง
+    prepare=rules.prepare,   # แก้รายการแยกจ่าย: เติมส่วนที่ไม่ได้แตะ, group_title และบัญชีร่วม จาก Firefly
+    check=rules.check,       # ปฏิเสธสิ่งที่เติมให้ไม่ได้ (Firefly ลบส่วนที่ไม่ได้อ้างถึง / ส่วนใหม่หายเงียบ)
     examples=[
         "เดือนนี้ใช้เงินไปกับหมวดไหนบ้าง",
         "บันทึกรายจ่าย ข้าวมันไก่ 50 บาท จากบัญชีกสิกร หมวดอาหาร",
