@@ -184,7 +184,7 @@ backend อ่าน `.env`, `tenants.json` และไฟล์ใน `agents/
 | `README.md` | ✓ | เอกสารของระบบนี้: หน้าจอ (path, selector, action → สิ่งที่ผู้ใช้เห็น), ค่าใน `.env`, client ใน `tenants.json`, วิธีฝัง widget, วิธีรันและข้อมูลทดสอบ, สิ่งที่ spec ไม่ได้บอก |
 | `skill.md` | | ความรู้ที่ส่งให้โมเดล |
 | `openapi.json` | | เอกสาร API |
-| `ui.py` | | พาผู้ใช้ไปดูบนหน้าจอ (เฉพาะระบบที่ฝัง widget) |
+| `usecases.yaml` | | use case document: ขั้นตอนพาผู้ใช้ไปดูบนหน้าจอ เจ้าของระบบเขียนเองได้โดยไม่ต้องเขียน Python ([คู่มือ](docs/usecases.md)) |
 | `rules.py` | | hook `adapt` / `present` / `check` / `summarize`: กฎของระบบที่ไม่ควรให้โมเดลคิดเอง |
 | `embed/` | ✓ ถ้าฝัง widget | `docker-compose.yml` + `.env.example`: ระบบเวอร์ชันที่ทดสอบแล้ว + nginx กลาง (ดูข้อ 4) |
 | `seed.py` | | สร้างข้อมูลทดสอบในระบบจาก `embed/` |
@@ -251,7 +251,7 @@ AGENT = SubAgent(
 
 ผลแบบ JSON:API (`{"data": {"id", "type", "attributes"}}`) แกนกลางแปลงเป็น `{"item": {...}}` / `{"items": [...]}` ให้เองก่อนถึง `adapt`
 
-**ไม่บังคับ: พาผู้ใช้ไปดูบนหน้าจอ** ใส่ `ui=ui` ใน `SubAgent(...)` (ดูหัวข้อ "พาไปดูบนหน้าจอ")
+**ไม่บังคับ: พาผู้ใช้ไปดูบนหน้าจอ** วาง `usecases.yaml` ในโฟลเดอร์ของระบบ โหลดให้อัตโนมัติ (ดูหัวข้อ "พาไปดูบนหน้าจอ")
 
 **2. เขียน `skill.md`** อธิบายโครงสร้างข้อมูล และควรเริ่มอ่านจาก action ไหน ช่วยลดอาการโมเดลยอมแพ้
 
@@ -285,7 +285,7 @@ widget={"token": {"from": "localStorage", "name": "auth", "field": "user.token"}
 
 `agents/<ชื่อ>/embed/docker-compose.yml` (ต้นแบบใน `agents/_template/embed/`):
 - `name: <ชื่อ>-assistant`
-- image ของระบบระบุเวอร์ชันที่ทดสอบแล้ว ห้ามใช้ `latest` (selector ใน `ui.py` และ `openapi.json` ผูกกับเวอร์ชัน)
+- image ของระบบระบุเวอร์ชันที่ทดสอบแล้ว ห้ามใช้ `latest` (selector ใน `usecases.yaml` และ `openapi.json` ผูกกับเวอร์ชัน)
 - service `proxy` mount `../../../embed/inject.conf.template` และตั้ง `UPSTREAM` เป็นที่อยู่ของระบบในเครือข่าย docker
 - `ASSISTANT_URL` / `ASSISTANT_WS` / `ASSISTANT_TENANT` / `ASSISTANT_KEY` มาจาก `embed/.env`
 - port ไม่ซ้ำกับระบบอื่น (ดูตาราง port ด้านบน แล้วเพิ่มระบบใหม่ลงตาราง)
@@ -336,10 +336,34 @@ widget แสดงเป็นบรรทัดค้างไว้ใต้�
 
 ระหว่างทำงานส่งทีละขั้นด้วยข้อความ `action` และคำตอบสุดท้ายมีรายการครบใน `actions` ของ `/chat` และ `/confirm`
 
-### พาไปดูบนหน้าจอ (`ui`)
+### พาไปดูบนหน้าจอ (use case document)
 
-sub agent ของระบบที่ฝัง widget บอกได้ว่าหลังทำ action หนึ่ง ควรพาผู้ใช้ไปดูตรงไหน โดยเขียนฟังก์ชัน
-`ui(action, args, result, phase)` ที่คืนรายการขั้นตอน แกนกลางเรียกฟังก์ชันนี้ใน 3 จังหวะ
+ระบบที่ฝัง widget บอกได้ว่าหลังทำ action หนึ่ง ควรพาผู้ใช้ไปดูตรงไหน ด้วยไฟล์ `agents/<ระบบ>/usecases.yaml`
+ที่เจ้าของระบบเขียนเองได้ (แบบเดียวกับส่ง `openapi.json`) ไม่ต้องเขียน Python
+**คู่มือและรูปแบบไฟล์: [docs/usecases.md](docs/usecases.md)** ต้นแบบ: `agents/_template/usecases.yaml`
+
+```yaml
+version: 1
+page_load: spa
+selectors:
+  ticket-row: 'tr[data-ticket-id="{id}"]'
+usecases:
+  - name: สร้างตั๋ว
+    tools: [createTicket]
+    start: /tickets/{result.id}
+    steps:
+      - {highlight: ticket-row, id: "{result.id}", text: ตั๋วใหม่อยู่ตรงนี้}
+```
+
+- ขั้นตอนมี 4 ชนิด: `open` `highlight` `click` `type` ส่วน `click` / `type` เป็นภาพเคลื่อนไหวให้ดูเท่านั้น
+  (เคอร์เซอร์เลื่อนไปกด / ตัวอักษรขึ้นทีละตัว) ไม่ส่ง event จริงและไม่แตะค่าในช่อง การเขียน/ลบยังต้องผ่าน API และกล่องยืนยัน
+- ถือว่าไฟล์ไม่น่าเชื่อถือ: อ่านด้วย YAML แบบปลอดภัย รับเฉพาะคีย์และชนิดขั้นตอนที่กำหนด เปิดได้เฉพาะ path ในระบบเดียวกัน
+  ค่าที่แทนลงใน selector ต้องเป็น `A-Z a-z 0-9 - _ . :` และ `tools` ต้องมีอยู่จริงในระบบนั้น
+- ไฟล์ผิด = เซิร์ฟเวอร์เปิดไม่ขึ้น พร้อมบอกไฟล์ บรรทัด และตำแหน่ง ตรวจเองได้ด้วย `python -m app.subagent.usecases check <ไฟล์>`
+- หาองค์ประกอบไม่เจอ: ขั้นที่ไม่ใช่ `optional` จะหยุดขั้นที่เหลือของชุดนั้น และบอกผู้ใช้ในแชต (ผลของรายการที่ทำแล้วไม่เปลี่ยน)
+
+ระบบที่ต้องคำนวณขั้นตอนด้วยโค้ดยังใส่ hook `ui=` ใน `SubAgent(...)` ได้ (ใช้ได้อย่างใดอย่างหนึ่งกับ `usecases.yaml`)
+hook คือฟังก์ชัน `ui(action, args, result, phase)` ที่คืนรายการขั้นตอน ทั้งสองแบบถูกเรียกใน 3 จังหวะ
 
 | phase | เมื่อไร | ควรทำอะไร |
 |---|---|---|
@@ -361,7 +385,10 @@ def ui(action, args, result, phase):
 |---|---|
 | `navigate(path)` | เปลี่ยนหน้าแบบ SPA (`pushState` + `popstate` ไม่โหลดหน้าใหม่) รับเฉพาะ path ในเว็บเดียวกัน ถ้าผู้ใช้กำลังพิมพ์อยู่ในหน้าระบบจะไม่ย้ายหน้า |
 | `navigate(path, reload=True)` | สำหรับเว็บที่ไม่ใช่ SPA: widget รอให้งานที่กำลังทำเสร็จ เก็บแชตไว้ แล้วโหลดหน้าใหม่ step ที่ตามหลังจะทำต่อบนหน้าใหม่ (ถ้าอยู่หน้านั้นแล้วจะไม่โหลดซ้ำ) |
-| `highlight(selector, text, tone=, wait=)` | รอองค์ประกอบโผล่ (ค่าเริ่มต้น 5 วินาที) เลื่อนไปหา วาดกรอบ แสดงคำอธิบาย และเคอร์เซอร์จำลองบินจากปุ่มแชตไปชี้ ถ้าหาไม่เจอจะข้ามเฉย ๆ |
+| `highlight(selector, text, tone=, wait=)` | รอองค์ประกอบโผล่ (ค่าเริ่มต้น 5 วินาที) เลื่อนไปหา วาดกรอบ แสดงคำอธิบาย และเคอร์เซอร์จำลองเลื่อนไปชี้ (จากปุ่มแชต หรือต่อจากจุดก่อนหน้าในชุดเดียวกัน) |
+| `{"do": "click", "selector", "text"?}` | เคอร์เซอร์เลื่อนไปกดให้ดู (ยุบ + วงกระเพื่อม + ปุ่มดูเหมือนถูกกด) ไม่กดจริง |
+| `{"do": "type", "selector", "value", "text"?}` | กดที่ช่องแล้วพิมพ์ `value` ให้ดูทีละตัวทับช่องนั้น (ฟอนต์เดียวกับช่อง) ไม่แตะค่าในช่องจริง |
+| `"optional": true` | ใส่ได้กับทุกขั้นที่มี selector: หาไม่เจอให้ข้ามเงียบ ๆ (ไม่ใส่ = หยุดชุดนั้นและบอกผู้ใช้) |
 
 - ใช้ selector ที่ไม่เปลี่ยนตาม build เช่น `data-*` (อย่าใช้ชื่อ class ที่ถูก hash)
 - ระบบอื่นที่ไม่ได้เปิดอยู่ในหน้านี้จะไม่ถูกส่ง `ui` เลย และ hook ที่พังจะไม่ทำให้งานหลักพัง
@@ -411,7 +438,7 @@ def ui(action, args, result, phase):
 Backend/
   agents/                 sub agent ของแต่ละระบบ (โค้ดเฉพาะระบบอยู่ที่นี่เท่านั้น)
     _template/            ต้นแบบของระบบใหม่ (ไม่ถูกโหลด)
-    <ระบบ>/               agent.py + README.md (+ skill.md, openapi.json, ui.py, rules.py, seed.py, tests/)
+    <ระบบ>/               agent.py + README.md (+ skill.md, openapi.json, usecases.yaml, rules.py, seed.py, tests/)
       embed/              ระบบเวอร์ชันที่ทดสอบแล้ว + nginx กลาง (docker compose)
   embed/
     inject.conf.template  nginx กลาง: ฝัง widget ในระบบใดก็ได้โดยไม่แก้โค้ดของระบบ (ทุกระบบใช้ไฟล์นี้)
@@ -426,6 +453,7 @@ Backend/
       base.py             SubAgent, NativeFunction, OpenAPI, AgentCtx
       toolset.py          เครื่องมือที่ให้โมเดล + กฎความปลอดภัยทั้งหมด
       registry.py         โหลด agents/*, client → sub agent ที่ใช้ได้
+      usecases.py         อ่านและตรวจ usecases.yaml (ขั้นตอนบนหน้าจอ) บอกบรรทัดที่ผิด
     openapi/
       spec.py             อ่าน OpenAPI → action + ระดับความเสี่ยง + policy
       catalog.py          แคตตาล็อก action, แปลงเวลา, ดึงชื่อรายการ
@@ -452,7 +480,7 @@ Backend/
 | 2 | key ต่อ client + จำกัด origin | ✅ บางส่วน (ยังไม่มี rate limit, client ยังเก็บเป็นไฟล์) |
 | 3 | widget ฝังในระบบหลัก ใช้ session ผู้ใช้ เรียก API จากเบราว์เซอร์ | ✅ รุ่นทดลอง |
 | 4 | agent หลัก + sub agent ต่อระบบ, ค้น action, auth กลาง, WebSocket hub | ✅ รุ่นแรก |
-| 4.5 | พาไปดูบนหน้าจอ (navigate + highlight) | ✅ รุ่นแรก ยังไม่มีโหมดสอนให้กดเองทีละขั้น |
+| 4.5 | พาไปดูบนหน้าจอ (open + highlight + click/type ให้ดู) จาก use case document | ✅ รุ่นแรก ยังไม่มีโหมดสอนให้ผู้ใช้กดเองทีละขั้น |
 | 5 | หน้าแอดมิน, audit log, ย้ายข้อมูลออกจากหน่วยความจำ | ยังไม่เริ่ม |
 | 6 | SSO / OAuth2 token exchange แทนการผูกบัญชีด้วยรหัสผ่าน | ยังไม่เริ่ม |
 

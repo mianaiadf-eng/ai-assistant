@@ -10,7 +10,7 @@
 | `openapi.json` | เอกสาร API ของ Firefly (แปลงจาก YAML ของ `firefly-iii/api-docs` ดูหัวข้อ "สร้าง spec ใหม่") |
 | `skill.md` | ความรู้ที่ส่งให้โมเดล: ประเภทบัญชีและรายการ อ่านอะไรจากไหน วิธีบันทึก/แก้/ลบ |
 | `rules.py` | กฎที่ทำด้วยโค้ด: `adapt` ตั้งชื่อรายการ, `present` ย่อผล, `summarize` เขียนกล่องยืนยันเป็นประโยค |
-| `ui.py` | แผนที่ action → หน้าจอ (ไฮไลต์แถว และเปิดหน้าของรายการที่เพิ่งสร้าง) |
+| `usecases.yaml` | use case document: action → หน้าจอ (ไฮไลต์แถว และเปิดหน้าของรายการที่เพิ่งสร้าง รูปแบบใน `docs/usecases.md`) |
 | `seed.py` | สร้างข้อมูลทดสอบ (บัญชีไทย เงินบาท หมวด งบ และรายการเดือนนี้) |
 | `embed/` | Firefly 6.7.21 + Postgres + nginx กลาง (`Backend/embed/`) ที่แทรก widget ให้ โดยไม่แก้โค้ด Firefly |
 | `tests/` | เทสต์เฉพาะของ Firefly (รันพร้อมเทสต์แกนกลางด้วย `pytest`) |
@@ -34,7 +34,7 @@
 ## หน้าจอ (UI)
 
 Firefly เป็นเว็บแบบ server-render (Laravel + Blade) **ไม่ใช่ SPA** เปลี่ยนหน้า = โหลดหน้าใหม่
-`ui.py` จึงใช้ `navigate(path, reload=True)`: widget รอให้งานเสร็จ เก็บแชตไว้ใน sessionStorage แล้วเปิดหน้าใหม่
+`usecases.yaml` จึงตั้ง `page_load: reload`: widget รอให้งานเสร็จ เก็บแชตไว้ใน sessionStorage แล้วเปิดหน้าใหม่
 ขั้นตอนที่ตามหลังจะทำต่อบนหน้าใหม่ และระหว่างที่ AI อ่านข้อมูล widget จะไม่ย้ายหน้า
 
 ### หน้าของ Firefly
@@ -54,7 +54,7 @@ Firefly เป็นเว็บแบบ server-render (Laravel + Blade) **ไ�
 
 ปุ่ม `a.clone-transaction` ก็มี `data-id` จึงต้องระบุ `tr`
 
-### action → สิ่งที่ผู้ใช้เห็น (`ui.py`)
+### action → สิ่งที่ผู้ใช้เห็น (`usecases.yaml`)
 | ช่วง | action | หน้าจอ |
 |---|---|---|
 | อ่าน | `getTransaction`, `getAccount` | ไฮไลต์แถวนั้น ถ้าอยู่บนหน้าจออยู่แล้ว |

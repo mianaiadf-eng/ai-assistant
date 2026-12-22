@@ -1,0 +1,85 @@
+# ขั้นตอนพาผู้ใช้ไปดูบนหน้าจอ Firefly III (รูปแบบไฟล์: docs/usecases.md)
+#
+# Firefly เป็นเว็บแบบ server-render (ไม่ใช่ SPA) การเปลี่ยนหน้าจึงต้องโหลดหน้าใหม่ (page_load: reload)
+# widget จะรอให้งานเสร็จ เก็บแชตไว้ แล้วค่อยเปิดหน้านั้น (ขั้นที่ตามหลังทำต่อบนหน้าใหม่)
+# จึงเปิดหน้าเฉพาะหลังทำรายการเสร็จ (done) ตอนอ่านและตอนรอยืนยันไม่ย้ายหน้า
+#
+# selector (ไม่ต้องแก้โค้ด Firefly):
+# - แถวรายการในตารางธุรกรรม  tr[data-id="<group id>"][data-count]
+#   resources/views/components/lists/groups-large.blade.php
+# - แถวบัญชีในหน้ารายการบัญชี  tr[data-id="<account id>"]:not([data-count]):not([data-date])
+#   resources/views/accounts/index.blade.php
+version: 1
+page_load: reload
+
+selectors:
+  transaction: 'tr[data-id="{id}"][data-count]'
+  account: 'tr[data-id="{id}"]:not([data-count]):not([data-date])'
+
+usecases:
+  # ---------------------------------------------------------------- ตอนอ่าน: ชี้แถวเฉพาะเมื่ออยู่บนหน้าจออยู่แล้ว
+  - name: ดูรายการ
+    tools: [getTransaction]
+    when: read
+    steps:
+      - {highlight: transaction, id: "{args.id}", text: รายการที่กำลังดู, wait: 800, optional: true}
+
+  - name: ดูบัญชี
+    tools: [getAccount]
+    when: read
+    steps:
+      - {highlight: account, id: "{args.id}", text: บัญชีที่กำลังดู, wait: 800, optional: true}
+
+  # ---------------------------------------------------------------- ตอนรอยืนยัน
+  - name: รอยืนยันแก้รายการ
+    tools: [updateTransaction]
+    when: pending
+    steps:
+      - {highlight: transaction, id: "{args.id}", text: จะแก้ไขรายการนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันลบรายการ
+    tools: [deleteTransaction]
+    when: pending
+    steps:
+      - {highlight: transaction, id: "{args.id}", text: จะลบรายการนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันแก้บัญชี
+    tools: [updateAccount]
+    when: pending
+    steps:
+      - {highlight: account, id: "{args.id}", text: จะแก้ไขบัญชีนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันลบบัญชี
+    tools: [deleteAccount]
+    when: pending
+    steps:
+      - {highlight: account, id: "{args.id}", text: จะลบบัญชีนี้, wait: 1500, optional: true}
+
+  # ---------------------------------------------------------------- หลังสร้าง/แก้เสร็จ: เปิดหน้าของสิ่งนั้น
+  - name: บันทึกหรือแก้รายการ
+    tools: [storeTransaction, updateTransaction]
+    start: /transactions/show/{result.id | args.id}
+
+  - name: สร้างหรือแก้บัญชี
+    tools: [storeAccount, updateAccount]
+    start: /accounts/show/{result.id | args.id}
+
+  - name: สร้างหรือแก้หมวดหมู่
+    tools: [storeCategory, updateCategory]
+    start: /categories/show/{result.id | args.id}
+
+  - name: สร้างหรือแก้งบประมาณ
+    tools: [storeBudget, updateBudget]
+    start: /budgets/show/{result.id | args.id}
+
+  - name: สร้างหรือแก้แท็ก
+    tools: [storeTag, updateTag]
+    start: /tags/show/{result.id | args.id}
+
+  - name: สร้างหรือแก้บิล
+    tools: [storeBill, updateBill]
+    start: /bills/show/{result.id | args.id}
+
+  - name: สร้างหรือแก้กระปุกออมเงิน
+    tools: [storePiggyBank, updatePiggyBank]
+    start: /piggy-banks/show/{result.id | args.id}

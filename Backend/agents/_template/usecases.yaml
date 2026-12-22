@@ -1,0 +1,61 @@
+# ตัวอย่าง use case document: ขั้นตอนที่ผู้ช่วยพาผู้ใช้ไปดูบนหน้าจอของระบบ
+# คู่มือ: docs/usecases.md   ตรวจไฟล์ก่อนส่ง:
+#   python -m app.subagent.usecases check agents/<ชื่อ>/usecases.yaml agents/<ชื่อ>/openapi.json
+#
+# ระบบตัวอย่าง: แจ้งซ่อม (tickets) ที่มี API createTicket / getTicket / updateTicket / deleteTicket / addComment
+version: 1
+
+# spa    = เว็บเปลี่ยนหน้าโดยไม่โหลดใหม่ (React / Vue / Angular)
+# reload = เว็บแบบ server-render ต้องโหลดหน้าใหม่ทุกครั้งที่เปลี่ยนหน้า
+page_load: spa
+
+# ตั้งชื่อ selector ที่ใช้บ่อย {id} คือค่าที่ใส่ใน id: ของแต่ละขั้น
+# ใช้ attribute ที่ไม่เปลี่ยนบ่อย (data-*, id, aria-label) ดีกว่า class ที่ build สร้างให้
+selectors:
+  ticket-row: 'tr[data-ticket-id="{id}"]'
+  comment-box: 'textarea[name="comment"]'
+  comment-send: 'button[data-action="send-comment"]'
+
+usecases:
+  # ตอนอ่าน: ผู้ใช้ถามถึงงานไหน ชี้แถวนั้นถ้าอยู่บนหน้าจอ (optional = ไม่อยู่ก็ข้ามเงียบ ๆ)
+  - name: ดูงานแจ้งซ่อม
+    description: ผู้ใช้ถามรายละเอียดงานแจ้งซ่อม
+    tools: [getTicket]
+    when: read
+    steps:
+      - highlight: ticket-row
+        id: "{args.id}"
+        text: งานที่กำลังดู
+        optional: true
+
+  # ตอนรอยืนยัน: ชี้สิ่งที่จะถูกลบ (tone: danger = กรอบสีแดง)
+  - name: รอยืนยันลบงาน
+    tools: [deleteTicket]
+    when: pending
+    steps:
+      - highlight: ticket-row
+        id: "{args.id}"
+        text: จะลบงานนี้
+        tone: danger
+        optional: true
+
+  # หลังทำเสร็จ (when ไม่ใส่ = done): เปิดหน้างานที่เพิ่งสร้าง
+  # {result.id} = ค่าจากผลของ API, {args.id} = ค่าที่ส่งไป, a | b = ใช้ a ถ้าไม่มีใช้ b
+  - name: สร้างหรือแก้งาน
+    description: เปิดหน้างานให้เห็นสิ่งที่เปลี่ยน
+    tools: [createTicket, updateTicket]
+    start: /tickets/{result.id | args.id}
+
+  # สาธิตทีละขั้นว่าถ้าผู้ใช้ทำเองต้องทำอย่างไร
+  # click / type เป็นภาพให้ดูเท่านั้น: ไม่กดและไม่พิมพ์จริง ความคิดเห็นถูกบันทึกผ่าน API ไปแล้ว
+  - name: เพิ่มความคิดเห็น
+    description: เปิดหน้างาน แล้วแสดงว่าช่องความคิดเห็นและปุ่มส่งอยู่ตรงไหน
+    tools: [addComment]
+    start: /tickets/{args.ticketId}
+    steps:
+      - click: comment-box
+        text: ช่องความคิดเห็น
+      - type: comment-box
+        value: "{args.text}"
+      - click: comment-send
+        text: ปุ่มส่ง (ผู้ช่วยส่งให้แล้ว)

@@ -1,11 +1,10 @@
-"""sub agent ของ Planka (บอร์ดคัมบัง) — ใช้ความสามารถแบบ openapi + skill.md + ui
+"""sub agent ของ Planka (บอร์ดคัมบัง) — ใช้ความสามารถแบบ openapi + skill.md + usecases.yaml
 เอกสารของระบบนี้ (หน้าจอ, selector, วิธีรัน, ข้อมูลทดสอบ): agents/planka/README.md
 
 base_url เปลี่ยนได้ใน .env: AGENT_PLANKA_BASE_URL=https://planka.example.com
 สร้าง openapi.json ใหม่เมื่อ Planka เปลี่ยนเวอร์ชัน: ดู README.md ในโฟลเดอร์นี้
 """
 from agents.planka import rules
-from agents.planka.ui import ui
 from app.subagent.base import OpenAPI, SubAgent
 
 AGENT = SubAgent(
@@ -17,7 +16,6 @@ AGENT = SubAgent(
     base_url="http://localhost:8091",   # Planka ใน agents/planka/embed (ผ่าน nginx กลาง)
     # widget ในหน้า Planka: หน้าเว็บเก็บ access token ไว้ใน cookie accessToken แล้วส่งเป็น Bearer
     widget={"token": {"from": "cookie", "name": "accessToken"}},
-    ui=ui,   # พาผู้ใช้ไปดูบนหน้าจอ Planka (agents/planka/ui.py)
     present=rules.present,   # getProjects: จัดบอร์ดเข้าไปในโปรเจกต์ (agents/planka/rules.py)
     check=rules.check,       # deleteProject: นับบอร์ดจริงก่อนขึ้นกล่องยืนยัน
     examples=[

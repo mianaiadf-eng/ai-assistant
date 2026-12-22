@@ -103,6 +103,8 @@ class SubAgent:
         self.requires_auth = (bool(openapi or login) if requires_auth is None else requires_auth)
         self.max_rounds = max_rounds
         self.ui = ui
+        # ขั้นตอนบนหน้าจอจากไฟล์ usecases.yaml ของระบบ (registry โหลดให้) ใช้เมื่อไม่มี hook ui
+        self.usecases = None
         # ปรับผลการอ่านก่อนส่งให้โมเดล เช่น จัดข้อมูลที่ต้องจับคู่ id เองให้อยู่ในรูปที่อ่านตรง ๆ ได้
         self.present = present
         # ตรวจเงื่อนไขของระบบก่อนสร้างกล่องยืนยัน (ด้วยโค้ด ไม่ให้โมเดลตัดสินเอง) คืนเหตุผลถ้ายังทำไม่ได้
@@ -129,11 +131,12 @@ class SubAgent:
         return f"SubAgent({self.name!r})"
 
     def ui_steps(self, action: str, args: dict, result: Any, phase: str) -> list[dict]:
-        """ขั้นตอนบนหน้าจอของ action นี้ (จาก hook ui ของ agent) hook พังต้องไม่ทำให้งานหลักพัง"""
-        if self.ui is None:
+        """ขั้นตอนบนหน้าจอของ action นี้ (จาก usecases.yaml หรือ hook ui ของ agent) พังต้องไม่ทำให้งานหลักพัง"""
+        source = self.ui or self.usecases
+        if source is None:
             return []
         try:
-            steps = self.ui(action, args or {}, result, phase) or []
+            steps = source(action, args or {}, result, phase) or []
         except Exception:
             log.exception("UI hook error agent=%s action=%s phase=%s", self.name, action, phase)
             return []
@@ -313,7 +316,7 @@ class AgentCtx:
             return []
         if phase == "pending" and risk == "destructive":
             for s in steps:
-                if s["do"] == "highlight":
+                if s["do"] in UI_TARGETED:
                     s.setdefault("tone", "danger")
         await bridge.emit(self.owner, {"type": "ui", "agent": self.agent.name, "phase": phase,
                                        "steps": steps})
@@ -335,10 +338,15 @@ class AgentCtx:
 #
 # hook ui(action, args, result, phase) -> list[step] ของแต่ละ agent บอกว่าหลังทำ action นี้
 # ควรพาผู้ใช้ไปดูตรงไหน (หน้าจอและ selector เป็นความรู้เฉพาะระบบ อยู่ใน agents/<ระบบ>/ เท่านั้น)
+# ระบบส่วนใหญ่เขียนเป็นไฟล์ agents/<ระบบ>/usecases.yaml แทน (app/subagent/usecases.py, docs/usecases.md)
 # step ที่ widget รู้จัก:
 #   {"do": "navigate", "path": "/tickets/1"}                    เปลี่ยนหน้า (path ภายในเว็บเดียวกันเท่านั้น)
 #   {"do": "highlight", "selector": "...", "text": "คำอธิบาย",  เลื่อนไปหา + วาดกรอบ + เคอร์เซอร์ชี้
 #    "tone": "info"|"danger", "wait": ms}                        wait = รอให้องค์ประกอบโผล่ (ค่าเริ่มต้น 5000)
+#   {"do": "click", "selector", "text"?}                        เคอร์เซอร์เลื่อนไปกด (ภาพเคลื่อนไหวเท่านั้น ไม่กดจริง)
+#   {"do": "type", "selector", "value", "text"?}                พิมพ์ value ให้ดูทับช่องนั้น (ไม่แตะค่าในช่องจริง)
+#   ทุกขั้นที่มี selector ใส่ "optional": true ได้ = หาไม่เจอให้ข้ามเงียบ ๆ
+#   (ไม่ใส่ = หาไม่เจอแล้วหยุดขั้นที่เหลือ และบอกผู้ใช้ในแชตว่าหาไม่เจอ ผลของรายการไม่เปลี่ยน)
 
 UiHook = Callable[[str, dict, Any, str], "list[dict] | None"]
 # present(action, args, data) -> data ที่จะส่งให้โมเดล (id/ข้อมูลดิบยังถูกใช้ตรวจ id ตามเดิม)
@@ -352,6 +360,7 @@ CheckHook = Callable[[str, dict, "AgentCtx"], Awaitable["str | None"]]
 # prepare(action, args, ctx) -> พารามิเตอร์ใหม่ หรือ None = ไม่เปลี่ยน
 PrepareHook = Callable[[str, dict, "AgentCtx"], Awaitable["dict | None"]]
 UI_TONES = ("info", "danger")
+UI_TARGETED = ("highlight", "click", "type")     # ขั้นที่ชี้องค์ประกอบบนหน้าจอด้วย selector
 
 
 def navigate(path: str, *, reload: bool = False) -> dict:
@@ -379,9 +388,11 @@ def _valid_step(s) -> bool:
         p = s.get("path")
         return (isinstance(p, str) and p.startswith("/") and not p.startswith("//") and "\\" not in p
                 and isinstance(s.get("reload", False), bool))
-    if s.get("do") == "highlight":
+    if s.get("do") in UI_TARGETED:
         return (isinstance(s.get("selector"), str) and bool(s["selector"].strip())
-                and isinstance(s.get("text", ""), str) and s.get("tone", "info") in UI_TONES)
+                and isinstance(s.get("text", ""), str) and s.get("tone", "info") in UI_TONES
+                and isinstance(s.get("optional", False), bool)
+                and (s["do"] != "type" or isinstance(s.get("value"), str)))
     return False
 
 

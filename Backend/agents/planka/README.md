@@ -8,7 +8,7 @@
 | `agent.py` | `SubAgent(...)` ค่าตั้ง ล็อกอิน policy ของ OpenAPI ศัพท์ไทย `widget` (อ่าน session จากหน้าเว็บ) และตัวอย่างคำสั่ง |
 | `openapi.json` | เอกสาร API ของ Planka (สร้างจาก source ดูหัวข้อ "สร้าง spec ใหม่") |
 | `skill.md` | ความรู้ที่ส่งให้โมเดล: โครงสร้างข้อมูล และควรเริ่มอ่านจาก action ไหน |
-| `ui.py` | แผนที่ action → หน้าจอ (พาผู้ใช้ไปดูบนหน้าจอ) |
+| `usecases.yaml` | use case document: action → ขั้นตอนบนหน้าจอ (พาผู้ใช้ไปดู รูปแบบใน `docs/usecases.md`) |
 | `seed.py` | สร้างข้อมูลทดสอบ (โปรเจกต์ "มหาวิทยาลัยทดสอบ" + บอร์ดตารางสอบ) |
 | `tests/` | เทสต์เฉพาะของ Planka (รันพร้อมเทสต์แกนกลางด้วย `pytest`) |
 | `embed/` | Planka 2.3.1 + Postgres + nginx กลาง (`Backend/embed/`) ที่แทรก widget ให้ โดยไม่แก้โค้ด Planka |
@@ -37,7 +37,7 @@ react-beautiful-dnd ใส่ attribute นี้ให้เอง จึงไ
 อย่าใช้ชื่อ class เพราะ Planka ใช้ CSS modules ทำให้ชื่อเปลี่ยนทุก build
 ถ้าอัปเกรด Planka แล้วไฮไลต์ไม่ขึ้น ให้ตรวจ `draggableId` ในสองไฟล์ข้างบนก่อน
 
-### action → สิ่งที่ผู้ใช้เห็น (`ui.py`)
+### action → สิ่งที่ผู้ใช้เห็น (`usecases.yaml`)
 | phase | action | บนหน้าจอ |
 |---|---|---|
 | read | `getProject` / `getBoard` | เปิดหน้าโปรเจกต์ / บอร์ดที่ AI กำลังอ่าน |
@@ -54,7 +54,8 @@ react-beautiful-dnd ใส่ attribute นี้ให้เอง จึงไ
 - **หลังทำรายการไม่ต้องรีเฟรช:** Planka ส่ง `cardCreate`, `listCreate` และอื่น ๆ ทาง socket ไปที่ห้อง `board:<id>` บอร์ดจึงอัปเดตเอง
   (`server/api/helpers/cards/create-one.js`)
 - **ยังไม่รองรับ:** `createTask` / `updateTask` เพราะผลลัพธ์มีแค่ `taskListId` ไม่รู้ว่าอยู่การ์ดไหน และงานลบหลังทำเสร็จก็ไม่มีอะไรให้ชี้แล้ว
-- ถ้า Planka ติดตั้งใต้ path ย่อย (`BASE_PATH`) ต้องเติม path นั้นหน้า `navigate(...)` ใน `ui.py`
+- ขั้นตอนตอนอ่านและตอนรอยืนยันเป็น `optional: true` ผู้ใช้อาจอยู่หน้าอื่น หาไม่เจอจึงข้ามเงียบ ๆ
+- ถ้า Planka ติดตั้งใต้ path ย่อย (`BASE_PATH`) ต้องเติม path นั้นหน้า `start:` ทุกตัวใน `usecases.yaml`
 
 ---
 
