@@ -160,6 +160,9 @@
     '.foot{display:flex;gap:8px;padding:10px;border-top:1px solid #d9dfdb;background:#fff}' +
     '.foot textarea{flex:1;resize:none;border:1px solid #d9dfdb;border-radius:8px;padding:8px;font-size:14px;height:42px}' +
     '.send{background:#1f6b5c;color:#fff}.send.stop{background:#a8352d}' +
+    '.mic{background:#e7ebe8;color:#1d2421;padding:7px 10px;font-size:16px;line-height:1}' +
+    '.mic.on{background:#a8352d;color:#fff;animation:mic 1.2s ease-in-out infinite}' +
+    '@keyframes mic{50%{box-shadow:0 0 0 5px rgba(168,53,45,.25)}}' +
     '.keyform{padding:18px;display:flex;flex-direction:column;gap:10px;font-size:14px}' +
     '.keyform label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#5d6963}' +
     '.keyform input{border:1px solid #d9dfdb;border-radius:8px;padding:8px;font-size:14px}' +
@@ -182,7 +185,7 @@
     'line-height:1.5;padding:6px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25)}' +
     '.spot-tip.danger{background:#a8352d}' +
     '.spot-cursor{position:fixed;left:0;top:0;width:28px;height:28px;pointer-events:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}' +
-    '@media (prefers-reduced-motion:reduce){.dots::after{animation:none;content:"..."}.spot.tap{animation:none}}' +
+    '@media (prefers-reduced-motion:reduce){.dots::after{animation:none;content:"..."}.spot.tap{animation:none}.mic.on{animation:none}}' +
     '</style>' +
     '<button class="fab" id="fab" aria-label="เปิดผู้ช่วย AI" title="ผู้ช่วย AI">💬</button>' +
     '<section class="panel" id="panel" hidden aria-label="ผู้ช่วย AI">' +
@@ -196,6 +199,8 @@
     '  <div class="body" id="body"></div>' +
     '  <form class="foot" id="foot">' +
     '    <textarea id="input" placeholder="พิมพ์สิ่งที่ต้องการ แล้วกด Enter" aria-label="ข้อความ"></textarea>' +
+    '    <button class="btn mic" id="mic" type="button" hidden aria-pressed="false"' +
+    '      aria-label="พูดแทนการพิมพ์" title="กดแล้วพูด ข้อความจะขึ้นในช่องพิมพ์ (กดอีกครั้งเพื่อหยุด)">🎤</button>' +
     '    <button class="btn send" id="send" type="submit">ส่ง</button>' +
     '  </form>' +
     '</section>';
@@ -257,6 +262,86 @@
     s.title = b ? "ยกเลิกคำสั่งที่กำลังทำ" : "";
     s.classList.toggle("stop", b);
     $("input").disabled = b;
+    $("mic").disabled = b;
+    if (b) stopVoice(true);
+  }
+
+  // ------------------------------------------------------------ สั่งด้วยเสียง (speech to text)
+  // ใช้ Web Speech API ของเบราว์เซอร์ (Chrome, Edge, Safari) แปลงเสียงพูดเป็นข้อความในช่องพิมพ์ทันทีที่พูด
+  // ไม่ส่งเอง: ผู้ใช้ตรวจหรือแก้ข้อความก่อนกดส่ง (เสียงอาจถูกแปลงผิด เช่น ชื่อบัญชีหรือจำนวนเงิน)
+  // ใช้ได้เมื่อ: เบราว์เซอร์รองรับ (Firefox ยังไม่รองรับ), หน้าเว็บเป็น https หรือ localhost,
+  // และหน้าของระบบไม่ได้ปิดไมโครโฟนด้วย Permissions-Policy (nginx กลางใน Backend/embed เปิดให้แล้ว)
+  // ไม่เข้าเงื่อนไข = ไม่แสดงปุ่มไมค์ ภาษาเปลี่ยนได้ด้วย data-lang ใน <script> (ค่าเริ่มต้น th-TH)
+  // Chrome และ Edge ส่งเสียงไปแปลงที่เซิร์ฟเวอร์ของผู้ผลิตเบราว์เซอร์ (ไม่ผ่าน backend ของผู้ช่วย)
+  var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var voice = { rec: null, base: "" };
+  var VOICE_ERR = {
+    "not-allowed": "ยังใช้ไมโครโฟนไม่ได้ กรุณาอนุญาตไมโครโฟนให้หน้านี้ในเบราว์เซอร์ แล้วกดไมค์อีกครั้ง",
+    "service-not-allowed": "เบราว์เซอร์นี้ไม่อนุญาตให้แปลงเสียงเป็นข้อความ พิมพ์แทนได้เลย",
+    "audio-capture": "ไม่พบไมโครโฟน ตรวจว่าเสียบไมโครโฟนแล้ว หรือพิมพ์แทนได้เลย",
+    "network": "แปลงเสียงเป็นข้อความไม่ได้ เพราะต่ออินเทอร์เน็ตไม่ได้ พิมพ์แทนได้เลย",
+    "language-not-supported": "เบราว์เซอร์นี้ยังแปลงเสียงภาษานี้ไม่ได้ พิมพ์แทนได้เลย",
+    "no-speech": "ไม่ได้ยินเสียงพูด กดไมค์แล้วลองพูดอีกครั้ง",
+  };
+
+  function micAllowed() {
+    if (!Recognition || !window.isSecureContext) return false;
+    var policy = document.permissionsPolicy || document.featurePolicy;
+    try { return !policy || policy.allowsFeature("microphone"); } catch (e) { return true; }
+  }
+
+  function setMic(on) {
+    var m = $("mic");
+    m.classList.toggle("on", on);
+    m.setAttribute("aria-pressed", on ? "true" : "false");
+    m.setAttribute("aria-label", on ? "หยุดฟัง" : "พูดแทนการพิมพ์");
+    $("input").placeholder = on ? "กำลังฟัง พูดได้เลย..." : "พิมพ์สิ่งที่ต้องการ แล้วกด Enter";
+  }
+
+  function startVoice() {
+    if (voice.rec || state.busy) return;
+    var input = $("input"), rec = new Recognition();
+    rec.lang = ds.lang || "th-TH";
+    rec.interimResults = true;      // แสดงคำที่กำลังพูดทันที แล้วค่อยแทนด้วยผลสุดท้าย
+    rec.continuous = true;          // พูดได้หลายประโยค จนกว่าจะกดหยุดหรือเงียบไปนาน
+    rec.maxAlternatives = 1;
+    var typed = input.value.replace(/\s+$/, "");
+    voice.base = typed ? typed + " " : "";          // ต่อท้ายข้อความที่พิมพ์ไว้แล้ว
+    rec.onresult = function (e) {
+      if (voice.rec !== rec) return;                // ผลที่มาช้าหลังหยุดฟังแล้ว: ไม่เขียนทับ
+      var text = "";
+      for (var i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+      input.value = voice.base + text.replace(/^\s+/, "");
+      input.scrollTop = input.scrollHeight;
+    };
+    rec.onerror = function (e) {
+      if (voice.rec !== rec || e.error === "aborted") return;
+      add(e.error === "no-speech" ? "sys" : "err", esc(VOICE_ERR[e.error] || "แปลงเสียงเป็นข้อความไม่สำเร็จ พิมพ์แทนได้เลย"));
+    };
+    rec.onend = function () {
+      if (voice.rec !== rec) return;
+      voice.rec = null;
+      setMic(false);
+      if (!state.busy) input.focus();
+    };
+    voice.rec = rec;
+    setMic(true);
+    try { rec.start(); } catch (ex) {
+      voice.rec = null;
+      setMic(false);
+      add("err", esc(VOICE_ERR["service-not-allowed"]));
+    }
+  }
+
+  // now = หยุดทันทีและทิ้งเสียงที่ยังแปลงไม่เสร็จ (ใช้ตอนส่ง พิมพ์เอง หรือปิดหน้าต่าง)
+  // ไม่ใช่ now = รอผลของคำสุดท้ายก่อน แล้ว onend จึงคืนปุ่มเป็นปกติ
+  function stopVoice(now) {
+    var rec = voice.rec;
+    if (!rec) return;
+    if (!now) { try { rec.stop(); } catch (e) { /* หยุดไปแล้ว */ } return; }
+    voice.rec = null;
+    setMic(false);
+    try { rec.abort(); } catch (e) { /* หยุดไปแล้ว */ }
   }
 
   // ------------------------------------------------------------ WebSocket
@@ -825,6 +910,7 @@
     // ใช้ session ของระบบหลัก: ไม่ได้ล็อกอินระบบหลัก = ไม่แสดงแชต
     $("fab").hidden = !logged;
     if (!logged) panel.hidden = true;
+    if (panel.hidden) stopVoice(true);
     var needKey = !state.key;
     $("keyform").hidden = !needKey;
     body.hidden = $("foot").hidden = needKey;
@@ -858,10 +944,17 @@
   $("foot").addEventListener("submit", function (e) {
     e.preventDefault();
     if (state.busy) { stopChat(); return; }
+    stopVoice(true);                        // ส่งข้อความที่เห็นอยู่ ผลที่มาช้ากว่านี้ไม่เขียนทับช่องพิมพ์
     var t = $("input").value.trim();
     if (!t || !state.ready) return;
     $("input").value = "";
     send(t);
+  });
+  // พิมพ์หรือแก้เองระหว่างฟัง = หยุดฟัง (ไม่งั้นเสียงที่แปลงต่อจะเขียนทับสิ่งที่พิมพ์)
+  $("input").addEventListener("input", function () { stopVoice(true); });
+  $("mic").hidden = !micAllowed();
+  $("mic").addEventListener("click", function () {
+    if (voice.rec) stopVoice(false); else startVoice();
   });
   $("input").addEventListener("keydown", function (e) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -872,10 +965,12 @@
 
   $("fab").addEventListener("click", function () {
     panel.hidden = !panel.hidden;
+    if (panel.hidden) stopVoice(true);
     if (!panel.hidden) (state.key ? $("input") : $("key")).focus();
   });
-  $("close").addEventListener("click", function () { panel.hidden = true; });
+  $("close").addEventListener("click", function () { stopVoice(true); panel.hidden = true; });
   $("reset").addEventListener("click", function () {
+    stopVoice(true);
     body.innerHTML = ""; state.session = ""; save("session", ""); show();
   });
 
