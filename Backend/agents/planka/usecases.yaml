@@ -1,0 +1,203 @@
+# ขั้นตอนพาผู้ใช้ไปดูบนหน้าจอ Planka (รูปแบบไฟล์: docs/usecases.md)
+#
+# selector ใช้ data-rbd-draggable-id ที่ react-beautiful-dnd ใส่ให้การ์ดและลิสต์ของ Planka
+# ("card:<id>" / "list:<id>") จึงไม่ต้องแก้โค้ด Planka และไม่ขึ้นกับชื่อ class ที่เปลี่ยนทุก build
+# หน้า Planka: /projects/:id  /boards/:id  /cards/:id (เปิดบอร์ดพร้อมหน้าต่างการ์ด)
+# ข้อมูลบนบอร์ดอัปเดตเองผ่าน socket ของ Planka เมื่อทำรายการเสร็จจึงไม่ต้องรีเฟรชหน้า
+version: 1
+page_load: spa
+
+selectors:
+  card: '[data-rbd-draggable-id="card:{id}"]'
+  list: '[data-rbd-draggable-id="list:{id}"]'
+
+usecases:
+  # ---------------------------------------------------------------- ตอนอ่าน: เดินตามที่ AI กำลังอ่าน
+  - name: ดูโปรเจกต์
+    tools: [getProject]
+    when: read
+    start: /projects/{args.id}
+
+  - name: ดูบอร์ด
+    tools: [getBoard]
+    when: read
+    start: /boards/{args.id}
+
+  - name: ดูลิสต์
+    tools: [getList]
+    when: read
+    start: /boards/{result.boardId}
+    steps:
+      - highlight: list
+        id: "{args.id}"
+        text: ลิสต์ที่กำลังดู
+        optional: true
+
+  - name: ดูการ์ด
+    tools: [getCard]
+    when: read
+    start: /boards/{result.boardId}
+    steps:
+      - highlight: card
+        id: "{args.id}"
+        text: การ์ดที่กำลังดู
+        optional: true
+
+  # ---------------------------------------------------------------- ตอนรอยืนยัน: ชี้สิ่งที่จะถูกแก้/ลบ ถ้าอยู่บนหน้าจอ
+  # (ไม่เปลี่ยนหน้า ผู้ใช้กำลังอ่านกล่องยืนยัน)
+  - name: รอยืนยันแก้การ์ด
+    tools: [updateCard]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะแก้ไขการ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันลบการ์ด
+    tools: [deleteCard]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะลบการ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันทำสำเนาการ์ด
+    tools: [duplicateCard]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะทำสำเนาการ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันเพิ่มความคิดเห็น
+    tools: [createComment]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะเพิ่มความคิดเห็นในการ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันติดป้ายกำกับ
+    tools: [createCardLabel]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะติดป้ายกำกับให้การ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันเอาป้ายกำกับออก
+    tools: [deleteCardLabel]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะเอาป้ายกำกับออกจากการ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันเพิ่มรายการงานย่อย
+    tools: [createTaskList]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะเพิ่มรายการงานย่อยในการ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันเพิ่มสมาชิกการ์ด
+    tools: [createCardMembership]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะเพิ่มสมาชิกในการ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันเอาสมาชิกออกจากการ์ด
+    tools: [deleteCardMembership]
+    when: pending
+    steps:
+      - {highlight: card, id: "{args.id | args.cardId}", text: จะเอาสมาชิกออกจากการ์ดนี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันสร้างการ์ดในลิสต์
+    tools: [createCard]
+    when: pending
+    steps:
+      - {highlight: list, id: "{args.id | args.listId}", text: การ์ดใหม่จะอยู่ในลิสต์นี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันแก้ลิสต์
+    tools: [updateList]
+    when: pending
+    steps:
+      - {highlight: list, id: "{args.id | args.listId}", text: จะแก้ไขลิสต์นี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันลบลิสต์
+    tools: [deleteList]
+    when: pending
+    steps:
+      - {highlight: list, id: "{args.id | args.listId}", text: จะลบลิสต์นี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันล้างลิสต์
+    tools: [clearList]
+    when: pending
+    steps:
+      - {highlight: list, id: "{args.id | args.listId}", text: จะล้างการ์ดทั้งหมดในลิสต์นี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันเรียงการ์ดในลิสต์
+    tools: [sortList]
+    when: pending
+    steps:
+      - {highlight: list, id: "{args.id | args.listId}", text: จะเรียงการ์ดในลิสต์นี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันย้ายการ์ดทั้งลิสต์
+    tools: [moveListCards]
+    when: pending
+    steps:
+      - {highlight: list, id: "{args.id | args.listId}", text: จะย้ายการ์ดทั้งหมดออกจากลิสต์นี้, wait: 1500, optional: true}
+
+  - name: รอยืนยันงานในบอร์ด
+    description: สร้างลิสต์ / ป้ายกำกับ หรือแก้บอร์ด เปิดบอร์ดนั้นไว้ให้ดูประกอบ
+    tools: [createList, createLabel, updateBoard]
+    when: pending
+    start: /boards/{args.boardId | args.id}
+
+  # ---------------------------------------------------------------- หลังทำเสร็จ: พาไปดูผล
+  - name: สร้างการ์ด
+    description: เปิดบอร์ดแล้วชี้การ์ดใหม่
+    tools: [createCard, duplicateCard]
+    start: /boards/{result.boardId}
+    steps:
+      - highlight: card
+        id: "{result.id}"
+        text: การ์ดใหม่อยู่ตรงนี้
+
+  - name: แก้การ์ด
+    tools: [updateCard]
+    start: /boards/{result.boardId}
+    steps:
+      - highlight: card
+        id: "{args.id}"
+        text: การ์ดที่แก้ไขแล้ว
+
+  - name: สร้างลิสต์
+    tools: [createList]
+    start: /boards/{result.boardId}
+    steps:
+      - highlight: list
+        id: "{result.id}"
+        text: ลิสต์ใหม่อยู่ตรงนี้
+
+  - name: แก้ลิสต์
+    tools: [updateList, sortList]
+    steps:
+      - highlight: list
+        id: "{args.id}"
+        text: ลิสต์ที่แก้ไขแล้ว
+
+  - name: ย้ายการ์ดทั้งลิสต์
+    tools: [moveListCards]
+    steps:
+      - highlight: list
+        id: "{args.listId}"
+        text: การ์ดย้ายมาอยู่ลิสต์นี้แล้ว
+
+  - name: เปลี่ยนแปลงในการ์ด
+    description: ความคิดเห็น ป้ายกำกับ งานย่อย หรือสมาชิก เปิดหน้าการ์ดให้เห็นสิ่งที่เพิ่มเข้าไปข้างใน
+    tools: [createComment, createCardLabel, deleteCardLabel, createTaskList, createCardMembership, deleteCardMembership]
+    start: /cards/{args.cardId}
+
+  - name: สร้างบอร์ด
+    tools: [createBoard]
+    start: /boards/{result.id}
+
+  - name: แก้บอร์ด
+    tools: [updateBoard]
+    start: /boards/{args.id}
+
+  - name: สร้างโปรเจกต์
+    tools: [createProject]
+    start: /projects/{result.id}
+
+  - name: แก้โปรเจกต์
+    tools: [updateProject]
+    start: /projects/{args.id}

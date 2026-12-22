@@ -239,7 +239,17 @@
     'line-height:1.5;padding:6px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25)}' +
     '.spot-tip.danger{background:#a8352d}' +
     '.spot-cursor{position:fixed;left:0;top:0;width:28px;height:28px;pointer-events:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}' +
-    '@media (prefers-reduced-motion:reduce){.dots::after{animation:none;content:"..."}.spot.tap{animation:none}.mic.on,.waves svg,.orb,.panel{animation:none}}' +
+    '.spot-cursor svg{display:block;width:28px;height:28px;transform-origin:4px 2px;transition:transform .09s ease-out}' +
+    '.spot-cursor.press svg{transform:scale(.78)}' +
+    '.spot.press{background:rgba(10,20,16,.14);transition:background .09s}' +
+    '.spot-ripple{position:fixed;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;pointer-events:none;' +
+    'background:rgba(47,163,127,.55);animation:ripple .6s ease-out forwards}.spot-ripple.danger{background:rgba(208,69,58,.5)}' +
+    '@keyframes ripple{to{transform:scale(4.5);opacity:0}}' +
+    '.spot-type{position:fixed;pointer-events:none;overflow:hidden;white-space:pre;display:flex;align-items:center;' +
+    'border-radius:4px}.spot-type[hidden]{display:none}' +
+    '.spot-type i{display:inline-block;width:2px;height:1.1em;margin-left:1px;background:currentColor;animation:caret 1s steps(1) infinite}' +
+    '@keyframes caret{50%{opacity:0}}' +
+    '@media (prefers-reduced-motion:reduce){.dots::after{animation:none;content:"..."}.spot.tap{animation:none}.mic.on,.waves svg,.orb,.panel,.spot-ripple,.spot-type i{animation:none}}' +
     '</style>' +
     '<button class="fab" id="fab" aria-label="เปิดผู้ช่วย AI" aria-expanded="false" title="ผู้ช่วย AI"><svg class="i-chat" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 5h16v11H9l-5 4z"/><path fill="currentColor" d="M12 7.5l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z"/></svg><svg class="i-x" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg></button>' +
     '<section class="panel" id="panel" hidden aria-label="ผู้ช่วย AI">' +
@@ -790,6 +800,7 @@
 
   // ------------------------------------------------- พาไปดูบนหน้าจอ (ข้อความ "ui")
   // ทำทีละขั้นตามลำดับที่ได้รับ: navigate = เปลี่ยนหน้า, highlight = เลื่อนไปหา + กรอบ + คำอธิบาย + เคอร์เซอร์ชี้
+  // click / type = เคอร์เซอร์เลื่อนไปกด / พิมพ์ให้ดู (ภาพเท่านั้น)
   var uiQueue = Promise.resolve();
   var uiRun = 0;                  // เพิ่มเมื่อผู้ใช้ยกเลิก: ขั้นที่ค้างในคิวของงานเดิมไม่ต้องทำต่อ
   var spot = null;
@@ -801,21 +812,34 @@
 
   function runUi(steps, phase) {
     var run = uiRun, list = Array.isArray(steps) ? steps : [];
+    var batch = { stopped: false };          // ขั้นตอนชุดนี้ (หาไม่เจอ = หยุดเฉพาะชุดนี้)
     for (var i = 0; i < list.length; i++) {
       var s = list[i];
       if (s && s.do === "navigate" && s.reload) {       // เว็บที่ไม่ใช่ SPA: ขั้นที่เหลือไปทำบนหน้าใหม่
-        planPage(s.path, list.slice(i + 1), phase, run);
+        planPage(s.path, list.slice(i + 1), phase, run, batch);
         return;
       }
-      queueStep(s, phase, run);
+      queueStep(s, phase, run, batch);
     }
   }
 
-  function queueStep(s, phase, run) {
-    uiQueue = uiQueue.then(function () {
-      if (run !== uiRun) return;
-      if (s && s.do === "navigate") return goTo(s.path);
-      if (s && s.do === "highlight") return spotlight(s, phase, run);
+  // ขั้นตอนบนหน้าจอ (จาก usecases.yaml ของระบบ) เล่นให้ผู้ใช้ดูเท่านั้น:
+  // click / type เป็นภาพเคลื่อนไหวเหมือนผู้ใช้กดหรือพิมพ์ แต่ไม่ส่ง event / ไม่ focus / ไม่แตะค่าในช่องจริง
+  // (การเขียน/ลบข้อมูลทำผ่าน API หลังผู้ใช้กดยืนยันเท่านั้น ขั้นตอนบนหน้าจอจึงกดบันทึกหรือลบซ้ำไม่ได้)
+  var TARGETED = { highlight: 1, click: 1, type: 1 };
+
+  function queueStep(s, phase, run, batch) {
+    uiQueue = uiQueue.then(async function () {
+      if (run !== uiRun || batch.stopped || !s) return;
+      if (s.do === "navigate") return goTo(s.path);
+      if (!TARGETED[s.do]) return;
+      var found = await spotlight(s, phase, run, batch);
+      if (found || run !== uiRun || s.optional) return;
+      // หาไม่เจอ: หยุดขั้นที่เหลือของชุดนี้ และบอกผู้ใช้ (ผลของรายการที่ทำไปแล้วไม่เปลี่ยน)
+      batch.stopped = true;
+      if (state.nextPage && state.nextPage.batch === batch) state.nextPage = null;
+      add("sys", esc("หา “" + (s.text || "ตำแหน่งที่ต้องการ") + "” บนหน้าจอไม่เจอ จึงหยุดพาไปดู " +
+                      "(รายการที่ทำไปแล้วไม่ได้รับผลกระทบ)"));
     }).catch(function () {});
   }
 
@@ -827,14 +851,14 @@
   }
 
   // โหลดหน้าใหม่ไม่ได้ระหว่างที่งานยังทำอยู่ (งานวิ่งผ่าน WebSocket ของหน้านี้) จึงรอให้งานเสร็จก่อน
-  function planPage(path, rest, phase, run) {
+  function planPage(path, rest, phase, run, batch) {
     var url = localUrl(path);
     if (!url) return;
     if (url.pathname + url.search === location.pathname + location.search) {
-      rest.forEach(function (s) { queueStep(s, phase, run); });     // อยู่หน้านั้นแล้ว ทำต่อได้เลย
+      rest.forEach(function (s) { queueStep(s, phase, run, batch); });   // อยู่หน้านั้นแล้ว ทำต่อได้เลย
       return;
     }
-    state.nextPage = { path: url.pathname + url.search + url.hash, rest: rest, phase: phase, run: run };
+    state.nextPage = { path: url.pathname + url.search + url.hash, rest: rest, phase: phase, run: run, batch: batch };
     if (!state.busy && !state.confirming) flushPage();
   }
 
@@ -842,7 +866,7 @@
     uiQueue = uiQueue.then(function () {             // ให้ขั้นก่อนหน้า (เช่น ไฮไลต์) แสดงจบก่อน
       var p = state.nextPage;
       state.nextPage = null;
-      if (!p || p.run !== uiRun || userIsEditing()) return;
+      if (!p || p.run !== uiRun || p.batch.stopped || userIsEditing()) return;
       var ev = new CustomEvent("ai-assistant:navigate", {
         cancelable: true, detail: { path: p.path, reload: true },
       });
@@ -905,7 +929,36 @@
     });
   }
 
-  function clearSpot() {
+  // ข้อความที่ "พิมพ์" ไว้ค้างอยู่บนช่องจนจบชุดขั้นตอน (เหมือนผู้ใช้พิมพ์แล้วไปกดปุ่มต่อ) แล้วค่อยหาย
+  var ghosts = [], ghostRaf = 0;
+
+  function keepGhost(node, el, batch, run) {
+    ghosts.push({ node: node, el: el, batch: batch, run: run, until: Date.now() + 8000 });
+    if (!ghostRaf) ghostRaf = requestAnimationFrame(moveGhosts);
+  }
+
+  function dropGhosts(keepBatch) {
+    ghosts = ghosts.filter(function (g) {
+      if (g.batch === keepBatch) return true;
+      g.node.remove();
+      return false;
+    });
+  }
+
+  function moveGhosts() {
+    ghostRaf = 0;
+    ghosts = ghosts.filter(function (g) {
+      if (g.run !== uiRun || !g.el.isConnected || Date.now() > g.until) { g.node.remove(); return false; }
+      var r = g.el.getBoundingClientRect();
+      g.node.style.left = (r.left + 2) + "px"; g.node.style.top = (r.top + 2) + "px";
+      g.node.style.width = Math.max(0, r.width - 4) + "px"; g.node.style.height = Math.max(0, r.height - 4) + "px";
+      return true;
+    });
+    if (ghosts.length) ghostRaf = requestAnimationFrame(moveGhosts);
+  }
+
+  function clearSpot(e) {
+    if (e && e.type === "pointerdown") dropGhosts(null);     // ผู้ใช้คลิกเอง = เก็บทุกอย่าง
     if (!spot) return;
     cancelAnimationFrame(spot.raf);
     clearTimeout(spot.timer);
@@ -914,11 +967,17 @@
     spot = null;
   }
 
-  async function spotlight(s, phase, run) {
+  // ตำแหน่งเคอร์เซอร์ล่าสุด: ขั้นถัดไปในชุดเดียวกันเลื่อนต่อจากจุดเดิม (เหมือนผู้ใช้ขยับเมาส์) ไม่บินจากปุ่มแชตใหม่
+  var cursorAt = null;
+
+  // คืน true เมื่อเจอองค์ประกอบ (false = ไม่อยู่บนหน้าจอ หรือผู้ใช้ยกเลิกระหว่างรอ)
+  async function spotlight(s, phase, run, batch) {
     var wait = typeof s.wait === "number" ? Math.max(0, Math.min(s.wait, 15000)) : 5000;
     var el = await findEl(String(s.selector), wait);
-    if (!el || run !== uiRun) return;   // ไม่อยู่บนหน้าจอ (เช่น ถูกลบไปแล้ว) หรือผู้ใช้ยกเลิกระหว่างรอ
+    if (run !== uiRun) return true;     // ยกเลิกแล้ว ไม่ต้องแจ้งว่าหาไม่เจอ
+    if (!el) return false;
     clearSpot();
+    dropGhosts(batch);
     el.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center", inline: "center" });
 
     var tone = s.tone === "danger" ? " danger" : "";
@@ -929,10 +988,22 @@
     root.appendChild(ring); root.appendChild(tip); root.appendChild(cursor);
 
     var f = $("fab").getBoundingClientRect();
-    var from = f.width ? { x: f.left + f.width / 2, y: f.top + f.height / 2 }
+    var from = cursorAt && cursorAt.batch === batch && Date.now() - cursorAt.t < 15000 ? cursorAt
+             : f.width ? { x: f.left + f.width / 2, y: f.top + f.height / 2 }
                        : { x: innerWidth - 40, y: innerHeight - 40 };
-    var t0 = performance.now(), FLY = reduceMotion ? 0 : 900, tapped = false;
-    var me = spot = { nodes: [ring, tip, cursor], raf: 0, timer: 0 };
+    var near = from === cursorAt;
+    var t0 = performance.now(), FLY = reduceMotion ? 0 : (near ? 650 : 900), tapped = false;
+    var me = spot = { nodes: [ring, tip, cursor], raf: 0, timer: 0, to: null };
+    var typed = null;
+    if (s.do === "type") {               // ข้อความที่ "พิมพ์" วางทับช่องนั้น (ฟอนต์และขนาดเดียวกับช่องจริง)
+      var cs = getComputedStyle(el);
+      typed = document.createElement("div"); typed.className = "spot-type"; typed.hidden = true;
+      ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "color", "paddingLeft", "paddingRight"]
+        .forEach(function (k) { typed.style[k] = cs[k]; });
+      var bg = cs.backgroundColor;
+      typed.style.background = !bg || bg === "transparent" || /rgba\(.*,\s*0\)$/.test(bg) ? "#fff" : bg;
+      root.appendChild(typed); me.nodes.push(typed);
+    }
 
     // ตามองค์ประกอบทุกเฟรม (หน้ายังเลื่อนอยู่ / layout ขยับ) เคอร์เซอร์บินจากปุ่มแชตไปที่เป้าหมาย
     function frame(now) {
@@ -948,18 +1019,65 @@
         tip.style.top = (below ? r.bottom + pad + 8 : Math.max(8, r.top - pad - 8 - th)) + "px";
       }
       var to = { x: r.left + Math.min(r.width / 2, 48), y: r.top + Math.min(r.height / 2, 24) };
+      me.to = to;
       var p = FLY ? Math.min(1, (now - t0) / FLY) : 1;
-      var e = 1 - Math.pow(1 - p, 3);
+      var e = p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;     // ease-in-out เหมือนมือคนขยับเมาส์
       cursor.style.transform = "translate(" + (from.x + (to.x - from.x) * e - 5) + "px," +
                                               (from.y + (to.y - from.y) * e - 3) + "px)";
-      if (p >= 1 && !tapped) { tapped = true; ring.classList.add("tap"); }
+      if (p >= 1 && !tapped && s.do === "highlight") { tapped = true; ring.classList.add("tap"); }
+      if (typed && !typed.hidden) {
+        typed.style.left = (r.left + 2) + "px"; typed.style.top = (r.top + 2) + "px";
+        typed.style.width = Math.max(0, r.width - 4) + "px"; typed.style.height = Math.max(0, r.height - 4) + "px";
+      }
       me.raf = requestAnimationFrame(frame);
     }
     me.raf = requestAnimationFrame(frame);
     // หายเองหลังผ่านไปสักพัก หรือเมื่อผู้ใช้คลิกที่ใดก็ได้ (ตอนรอยืนยันค้างไว้นานกว่า ให้ผู้ใช้ดูประกอบ)
     me.timer = setTimeout(clearSpot, phase === "pending" ? 20000 : 7000);
     setTimeout(function () { if (spot === me) document.addEventListener("pointerdown", clearSpot, true); }, 0);
-    await sleep(FLY + 300);       // ให้ผู้ใช้เห็นก่อนขั้นต่อไป
+    await sleep(FLY + 120);
+    if (spot === me && me.to) {
+      cursorAt = { x: me.to.x + 5, y: me.to.y + 3, batch: batch, t: Date.now() };
+      if (s.do === "click" || s.do === "type") await press(me, ring, cursor, s.tone === "danger");
+      if (spot === me && typed) await typeInto(me, typed, String(s.value || ""), el, batch, run);
+    }
+    await sleep(s.do === "highlight" ? 180 : 450);       // ให้ผู้ใช้เห็นก่อนขั้นต่อไป
+    return true;
+  }
+
+  // "กด" ให้ดู: เคอร์เซอร์ยุบ วงกระเพื่อมตรงจุดกด และองค์ประกอบดูเหมือนถูกกด (ไม่ส่ง click จริง)
+  async function press(me, ring, cursor, danger) {
+    var ripple = document.createElement("div");
+    ripple.className = "spot-ripple" + (danger ? " danger" : "");
+    ripple.style.left = me.to.x + "px"; ripple.style.top = me.to.y + "px";
+    root.appendChild(ripple); me.nodes.push(ripple);
+    cursor.classList.add("press"); ring.classList.add("press");
+    await sleep(140);
+    cursor.classList.remove("press"); ring.classList.remove("press");
+    setTimeout(function () { ripple.remove(); }, 650);
+    await sleep(160);
+  }
+
+  // "พิมพ์" ให้ดู: ตัวอักษรขึ้นทีละตัวทับช่องนั้น มีเคอร์เซอร์ข้อความกะพริบ (ค่าในช่องจริงไม่เปลี่ยน)
+  async function typeInto(me, typed, value, el, batch, run) {
+    clearTimeout(me.timer);                  // ข้อความยาว: ไม่ให้หายระหว่างพิมพ์
+    typed.hidden = false;
+    var text = document.createElement("span"), caret = document.createElement("i");
+    typed.appendChild(text); typed.appendChild(caret);
+    var chars = Array.from(value);
+    if (reduceMotion) text.textContent = value;
+    else {
+      for (var i = 0; i < chars.length && spot === me; i++) {
+        text.textContent += chars[i];
+        await sleep(chars[i] === " " ? 90 : 45 + Math.random() * 45);
+      }
+    }
+    if (spot !== me) return;
+    caret.remove();                          // พิมพ์เสร็จ: ข้อความค้างบนช่อง ขั้นถัดไปทำต่อ
+    me.nodes = me.nodes.filter(function (n) { return n !== typed; });
+    keepGhost(typed, el, batch, run);
+    await sleep(500);
+    me.timer = setTimeout(clearSpot, 4000);
   }
 
   // ------------------------------------------------------------- สถานะหน้าจอ

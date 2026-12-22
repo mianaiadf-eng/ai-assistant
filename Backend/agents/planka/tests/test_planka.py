@@ -1,7 +1,8 @@
-"""เทสต์เฉพาะของ sub agent Planka: การค้น action ด้วยศัพท์ของ Planka และแผนที่หน้าจอ (ui.py)"""
-from agents.planka.ui import ui
+"""เทสต์เฉพาะของ sub agent Planka: การค้น action ด้วยศัพท์ของ Planka และขั้นตอนบนหน้าจอ (usecases.yaml)"""
 from app.subagent import registry
 from app.subagent.base import highlight, navigate
+
+ui = registry.get_agent("planka").usecases       # ขั้นตอนบนหน้าจอจาก agents/planka/usecases.yaml
 
 
 # ------------------------------------------------------------------ ค้น action
@@ -15,7 +16,7 @@ def test_search_finds_actions_with_planka_words():
     assert all(a["action_id"] != "getUsers" for a in cat.search("users", 20))   # ถูก block
 
 
-# ------------------------------------------------------------------ หน้าจอ (ui.py)
+# ------------------------------------------------------------------ หน้าจอ (usecases.yaml)
 
 def test_created_card_goes_to_board_and_highlights_card():
     steps = ui("createCard", {"listId": "l1", "name": "x"},
@@ -37,11 +38,11 @@ def test_comment_opens_card_and_unknown_actions_do_nothing():
         == [navigate("/cards/c1")]
     assert ui("getProjects", {}, {"items": []}, "read") == []
     assert ui("getCard", {"id": "c1"}, {}, "read") \
-        == [highlight('[data-rbd-draggable-id="card:c1"]', "การ์ดที่กำลังดู")]   # ไม่รู้บอร์ด -> ไฮไลต์อย่างเดียว
+        == [{**highlight('[data-rbd-draggable-id="card:c1"]', "การ์ดที่กำลังดู"), "optional": True}]  # ไม่รู้บอร์ด -> ไฮไลต์อย่างเดียว
 
 
 def test_every_step_passes_core_validation():
-    """ทุก step ที่ ui.py สร้างต้องผ่านการตรวจของแกนกลาง (ไม่ถูกทิ้งเงียบ ๆ)"""
+    """ทุก step ที่ usecases.yaml สร้างต้องผ่านการตรวจของแกนกลาง (ไม่ถูกทิ้งเงียบ ๆ)"""
     agent = registry.get_agent("planka")
     item = {"item": {"id": "x1", "boardId": "b1"}}
     args = {"id": "x1", "listId": "l1", "cardId": "c1", "boardId": "b1"}
@@ -49,6 +50,20 @@ def test_every_step_passes_core_validation():
         for action in agent.catalog.actions:
             raw = ui(action, args, item, phase)
             assert agent.ui_steps(action, args, item, phase) == raw, (action, phase)
+
+
+def test_usecases_match_old_ui():
+    """usecases.yaml ให้ขั้นตอนเหมือน ui.py เดิมทุกกรณี (ตารางผลเดิมเก็บไว้ใน tests/ui_baseline.json)
+    ต่างกันแค่ optional: true ที่ใส่ให้ขั้นตอนตอนอ่าน/ตอนรอยืนยัน (หาไม่เจอ = ข้ามเงียบ ๆ เหมือนเดิม)"""
+    import json
+    from pathlib import Path
+    base = json.loads((Path(__file__).parent / "ui_baseline.json").read_text(encoding="utf-8"))
+    for action, phase, ai, ri, old in base["cases"]:
+        new = ui(action, dict(base["args"][ai]), base["results"][ri], phase)
+        assert [{k: v for k, v in s.items() if k != "optional"} for s in new] == old, (action, phase, ai, ri)
+        for s in new:
+            if s["do"] != "navigate":
+                assert s.get("optional", False) == (phase != "done"), (action, phase, s)
 
 
 # ------------------------------------------------------------------ rules.py (present / check)

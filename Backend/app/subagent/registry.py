@@ -4,6 +4,7 @@
   agents/<ชื่อ>/agent.py     AGENT = SubAgent(...)  native function / ค่าตั้ง / ล็อกอิน
   agents/<ชื่อ>/skill.md     ความรู้ของระบบ (ไม่บังคับ)
   agents/<ชื่อ>/openapi.json เอกสาร API (ไม่บังคับ)
+  agents/<ชื่อ>/usecases.yaml ขั้นตอนพาผู้ใช้ไปดูบนหน้าจอ (ไม่บังคับ ไฟล์ผิด = เปิดเซิร์ฟเวอร์ไม่ขึ้น พร้อมบอกตำแหน่ง)
 
 ค่าที่ต่างกันตามที่ติดตั้ง ตั้งใน .env ได้โดยไม่ต้องแก้โค้ด agent:
   AGENT_<ชื่อตัวพิมพ์ใหญ่>_BASE_URL   เช่น AGENT_HELPDESK_BASE_URL=https://helpdesk.example.com
@@ -12,6 +13,7 @@ import importlib
 import logging
 
 from app.config import AGENTS_DIR, TENANTS, env
+from app.subagent import usecases
 from app.subagent.base import SubAgent
 
 log = logging.getLogger("assistant")
@@ -55,8 +57,26 @@ def _load_all() -> None:
         override = env(f"AGENT_{agent.name.upper()}_BASE_URL")
         if override:
             agent.base_url = override.rstrip("/")
+        load_usecases(agent, folder)
         _agents.setdefault(agent.name, agent)
         log.info("SUB AGENT %s (%s)", agent.name, agent.title)
+
+
+def load_usecases(agent: SubAgent, folder) -> None:
+    """โหลด usecases.yaml ของระบบ (ถ้ามี) และตรวจว่า tools ทุกตัวมีจริง
+    ไฟล์ผิดให้ UseCaseError ไหลออกไป: เปิดเซิร์ฟเวอร์ไม่ขึ้น พร้อมบอกไฟล์ บรรทัด และตำแหน่งที่ผิด"""
+    path = folder / usecases.FILE_NAME
+    if not path.is_file():
+        return
+    if agent.ui is not None:
+        raise usecases.UseCaseError("ระบบนี้มีทั้ง usecases.yaml และ hook ui= ใน agent.py ให้ใช้อย่างใดอย่างหนึ่ง",
+                                    source=str(path))
+    uc = usecases.load(path)
+    known = set(agent.functions)
+    if agent.openapi is not None:
+        known |= set(agent.catalog.actions)
+    uc.check_tools(known)
+    agent.usecases = uc
 
 
 def all_agents() -> dict[str, SubAgent]:

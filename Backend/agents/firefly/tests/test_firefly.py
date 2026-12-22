@@ -1,12 +1,21 @@
-"""เทสต์เฉพาะของ sub agent Firefly III: นโยบาย action, การค้นด้วยศัพท์ไทย, rules.py และหน้าจอ (ui.py)
+"""เทสต์เฉพาะของ sub agent Firefly III: นโยบาย action, การค้นด้วยศัพท์ไทย, rules.py และหน้าจอ (usecases.yaml)
 ข้อมูลตัวอย่างย่อจากผลจริงของ Firefly 6.7 (JSON:API)"""
 import asyncio
 
 from agents.firefly import rules
-from agents.firefly.ui import account_row, tx_row, ui
 from app.openapi.catalog import flatten_jsonapi, item_name
 from app.subagent import registry
 from app.subagent.base import highlight, navigate
+
+ui = registry.get_agent("firefly").usecases      # ขั้นตอนบนหน้าจอจาก agents/firefly/usecases.yaml
+
+
+def tx_row(group_id) -> str:
+    return f'tr[data-id="{group_id}"][data-count]'
+
+
+def account_row(account_id) -> str:
+    return f'tr[data-id="{account_id}"]:not([data-count]):not([data-date])'
 
 SPLIT = {
     "user": "1", "transaction_journal_id": "4", "type": "withdrawal",
@@ -133,7 +142,7 @@ def test_summarize_reads_like_a_sentence_with_real_account_names():
     assert summarize("storeTransaction", {}) is None
 
 
-# ------------------------------------------------------------------ หน้าจอ (ui.py)
+# ------------------------------------------------------------------ หน้าจอ (usecases.yaml)
 
 def test_done_opens_the_new_item_with_page_reload():
     assert ui("storeTransaction", {}, {"item": {"id": "12"}}, "done") \
@@ -145,7 +154,7 @@ def test_done_opens_the_new_item_with_page_reload():
 
 def test_pending_and_read_only_highlight_never_reload():
     assert ui("deleteTransaction", {"id": "4"}, None, "pending") \
-        == [highlight(tx_row("4"), "จะลบรายการนี้", wait=1500)]
+        == [{**highlight(tx_row("4"), "จะลบรายการนี้", wait=1500), "optional": True}]
     assert ui("updateAccount", {"id": "1"}, None, "pending")[0]["selector"] == account_row("1")
     assert ui("getTransaction", {"id": "4"}, {}, "read")[0]["do"] == "highlight"
     assert ui("listTransaction", {}, {"items": []}, "read") == []
@@ -158,6 +167,20 @@ def test_every_step_passes_core_validation():
         for action in agent.catalog.actions:
             raw = ui(action, {"id": "5"}, item, phase)
             assert agent.ui_steps(action, {"id": "5"}, item, phase) == raw, (action, phase)
+
+
+def test_usecases_match_old_ui():
+    """usecases.yaml ให้ขั้นตอนเหมือน ui.py เดิมทุกกรณี (ตารางผลเดิมเก็บไว้ใน tests/ui_baseline.json)
+    ต่างกันแค่ optional: true ที่ใส่ให้ขั้นตอนตอนอ่าน/ตอนรอยืนยัน (หาไม่เจอ = ข้ามเงียบ ๆ เหมือนเดิม)"""
+    import json
+    from pathlib import Path
+    base = json.loads((Path(__file__).parent / "ui_baseline.json").read_text(encoding="utf-8"))
+    for action, phase, ai, ri, old in base["cases"]:
+        new = ui(action, dict(base["args"][ai]), base["results"][ri], phase)
+        assert [{k: v for k, v in s.items() if k != "optional"} for s in new] == old, (action, phase, ai, ri)
+        for s in new:
+            if s["do"] != "navigate":
+                assert s.get("optional", False) == (phase != "done"), (action, phase, s)
 
 
 # ------------------------------------------------------------------ กล่องยืนยันและการตรวจ id (ผ่าน toolset จริง)

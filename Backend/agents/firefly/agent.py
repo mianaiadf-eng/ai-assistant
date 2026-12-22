@@ -1,11 +1,10 @@
-"""sub agent ของ Firefly III (จัดการเงินส่วนตัว) — openapi + skill.md + ui + rules
+"""sub agent ของ Firefly III (จัดการเงินส่วนตัว) — openapi + skill.md + usecases.yaml + rules
 เอกสารของระบบนี้ (หน้าจอ, selector, วิธีรัน, ข้อมูลทดสอบ): agents/firefly/README.md
 
 ฝัง widget ในหน้า Firefly (host_agent) เรียก API ด้วย session ของผู้ใช้ผ่านหน้าเว็บ (cookie + X-CSRF-TOKEN)
 base_url ใช้เมื่อเซิร์ฟเวอร์เรียกเอง (Personal Access Token): AGENT_FIREFLY_BASE_URL ใน .env
 """
 from agents.firefly import rules
-from agents.firefly.ui import ui
 from app.subagent.base import OpenAPI, SubAgent
 
 AGENT = SubAgent(
@@ -27,7 +26,6 @@ AGENT = SubAgent(
             "headers": {"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
         },
     },
-    ui=ui,
     adapt=rules.adapt,
     present=rules.present,
     summarize=rules.summarize,
