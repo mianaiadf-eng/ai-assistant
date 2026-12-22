@@ -72,6 +72,11 @@ def _clean(value, scrub: tuple[str, ...]):
     return value
 
 
+def redact(value, scrub: tuple[str, ...] = ()):
+    """ค่าที่ปิดข้อมูลลับแล้ว (กฎเดียวกับ audit log) ใช้ก่อนพิมพ์ args ลงล็อกของเซิร์ฟเวอร์"""
+    return _clean(value, tuple(s for s in scrub if isinstance(s, str) and len(s) >= MIN_SCRUB))
+
+
 def record(status: str, *, id: str, tenant: str, user: str, agent: str, tool: str, risk: str,
            summary: str | None = None, args: dict | None = None, rule: str | None = None,
            detail: str | None = None, scrub: tuple[str, ...] = ()) -> None:

@@ -270,7 +270,7 @@ class SubAgentToolset:
     # ------------------------------------------------------------ เรียกเครื่องมือ
 
     async def run(self, name: str, args: dict, ctx: AgentCtx) -> tuple[str, bool]:
-        log.info("TOOL CALL agent=%s name=%s args=%s", self.agent.name, name, args)
+        log.info("TOOL CALL agent=%s name=%s args=%s", self.agent.name, name, audit.redact(args, (ctx.token,)))
         if not isinstance(args, dict):
             args = {}
         try:

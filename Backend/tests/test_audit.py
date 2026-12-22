@@ -266,6 +266,19 @@ def test_no_token_password_or_cookie_in_log(shop, demo):
     assert p["args"]["note"] == "ref ***" and TOKEN not in p["summary"]
 
 
+def test_server_log_lines_hide_secrets_too(shop, caplog):
+    """ล็อกของเซิร์ฟเวอร์ (TOOL CALL / CONFIRMED) ใช้กฎปิดข้อมูลลับเดียวกับ audit log"""
+    agent, _ = shop
+    ctx = Ctx("t1", TOKEN, agent=agent)
+    with caplog.at_level("INFO", logger="assistant"):
+        run(SubAgentToolset(agent).run("add_item", {"name": "กุญแจ", "password": "hunter2-very-secret",
+                                                     "note": TOKEN}, ctx))
+        run(orchestrator.confirm(pending.take(ctx.pending.id, "t1", TOKEN), "t1", TOKEN))
+    text = caplog.text
+    assert "TOOL CALL" in text and "CONFIRMED" in text
+    assert "hunter2-very-secret" not in text and TOKEN not in text
+
+
 def test_secret_fields_are_masked_at_any_depth():
     audit.record("rejected", id="r1", tenant="t", user="u", agent="a", tool="x", risk="write", rule="schema",
                  args={"user": {"accessToken": "abc123456", "api_key": "k-123456", "items": [{"passwd": "p"}]},
@@ -372,7 +385,7 @@ def test_append_only():
     public = {n for n in dir(audit) if not n.startswith("_") and callable(getattr(audit, n))
               and getattr(getattr(audit, n), "__module__", "") == audit.__name__}
     assert public == {"record", "record_quietly", "read", "trail", "new_id", "of_pending", "split_tool",
-                      "expire_unfinished"}
+                      "expire_unfinished", "redact"}
     assert not [n for n in public if any(w in n for w in ("update", "delete", "remove", "clear", "edit", "truncate"))]
 
 

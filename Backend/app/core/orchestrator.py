@@ -158,7 +158,7 @@ async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
     _note(rec, f"ผู้ใช้กดยืนยันแล้ว และ{message} ข้อมูลในระบบเปลี่ยนไปแล้ว "
                "ข้อมูลที่อ่านไว้ก่อนหน้านี้ในบทสนทนาไม่เป็นปัจจุบัน")
     log.info("CONFIRMED agent=%s tool=%s risk=%s tenant=%s args=%s",
-             rec.agent, rec.tool, rec.risk, rec.tenant_id, rec.args)  # ไม่ log token
+             rec.agent, rec.tool, rec.risk, rec.tenant_id, audit.redact(rec.args, (user_token,)))
     return ConfirmResponse(message=message, agent=agent.name, actions=ctx.actions)
 
 
