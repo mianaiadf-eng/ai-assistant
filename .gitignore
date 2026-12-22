@@ -5,3 +5,6 @@ venv/
 .pytest_cache/
 __pycache__/
 *.pyc
+
+# audit log ของเซิร์ฟเวอร์ (Backend/app/services/audit.py) มีข้อมูลผู้ใช้ ห้าม commit
+Backend/data/

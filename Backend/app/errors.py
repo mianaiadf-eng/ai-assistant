@@ -16,6 +16,14 @@ class NotSupported(Exception):
     """sub agent นี้ไม่รองรับสิ่งที่ขอ"""
 
 
+class AuditUnavailable(Exception):
+    """บันทึก audit log ไม่ได้ จึงยังไม่ทำรายการเขียน/ลบ (ดู app/services/audit.py)"""
+
+    def __init__(self, message: str = ("ระบบบันทึกประวัติการทำรายการไม่ได้ในตอนนี้ จึงยังไม่ได้ทำรายการนี้ "
+                                       "กรุณาลองใหม่ภายหลัง หรือแจ้งผู้ดูแลระบบ")):
+        super().__init__(message)
+
+
 def describe_error(e: Exception) -> tuple[int, str]:
     """แปลง exception เป็น (รหัส HTTP, ข้อความที่ผู้ใช้อ่านเข้าใจ) ใช้ทั้ง HTTP และ WebSocket"""
     import openai
@@ -33,6 +41,8 @@ def describe_error(e: Exception) -> tuple[int, str]:
         return 401, str(e)
     if isinstance(e, NotSupported):
         return 501, str(e)
+    if isinstance(e, AuditUnavailable):
+        return 503, str(e)
     if isinstance(e, UpstreamError):
         return 502, str(e)
     if isinstance(e, TimeoutError):
