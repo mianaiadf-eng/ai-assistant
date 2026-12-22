@@ -8,6 +8,10 @@ class UpstreamError(Exception):
     """ติดต่อหรือทำรายการกับระบบรอบข้างไม่สำเร็จ"""
 
 
+class TargetNotFound(UpstreamError):
+    """ระบบตอบ 404 สำหรับ id ที่ระบุ (มักเป็น id ของสิ่งอื่นที่โมเดลหยิบผิดช่อง)"""
+
+
 class NotSupported(Exception):
     """sub agent นี้ไม่รองรับสิ่งที่ขอ"""
 

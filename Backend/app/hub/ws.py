@@ -5,17 +5,23 @@
 ข้อความจาก widget (ทุกข้อความใส่ req_id ได้ เพื่อจับคู่คำตอบ):
   {"type":"hello", "user_token"}                     ระบุตัวผู้ใช้ (ส่งใหม่ได้เมื่อ token เปลี่ยน)
   {"type":"chat", "message", "session_id"?}
-  {"type":"confirm"|"cancel", "action_id"}
+  {"type":"stop", "target"}                          หยุดแชตที่กำลังทำ (target = req_id ของ chat นั้น)
+  {"type":"confirm"|"cancel", "action_id"}           cancel = ไม่ทำงานที่รอยืนยัน
   {"type":"link", "agent", "username", "password"}   ผูกบัญชีระบบอื่น (auth กลาง)
   {"type":"unlink", "agent"}
   {"type":"call_result", "call_id", "status", "body"} ผลการเรียก API ที่เซิร์ฟเวอร์ขอ
 
 ข้อความจากเซิร์ฟเวอร์:
   {"type":"ready", "agents":[...]}                   หลัง hello
-  {"type":"status", "text", "agent"?}                 ความคืบหน้า เช่น "ส่งให้ผู้ช่วยของ Planka"
+  {"type":"status", "text", "agent"?}                 ความคืบหน้า เช่น "ส่งให้ผู้ช่วยของ <ระบบ>"
   {"type":"call", "call_id", "method", "path", "query", "body", "format"}
                                                       ขอให้หน้าเว็บเรียก API ระบบที่ฝัง widget (cookie ของผู้ใช้)
+  {"type":"ui", "agent", "phase", "steps":[...]}      พาผู้ใช้ไปดูบนหน้าจอ (navigate / highlight)
+                                                      phase = read | pending | done ดู app/subagent/base.py
+  {"type":"action", ...ActionStep}                    หนึ่งขั้นที่ทำกับระบบจริง (read / pending / done / failed)
+                                                      widget แสดงเป็นรายการ action ในแชต ดู app/schemas.py
   {"type":"reply", ...ChatResponse}  {"type":"confirmed"|"cancelled"|"linked"|"unlinked", ...}
+  {"type":"stopped", "stopped"}                      ตอบ stop (false = งานนั้นเสร็จไปก่อนแล้ว)
   {"type":"error", "status", "detail"}
 """
 import asyncio
@@ -66,6 +72,7 @@ class Connection:
         self.user_token = ""
         self.owner = ""
         self.job: asyncio.Task | None = None
+        self.chat_req: str | None = None      # req_id ของแชตที่กำลังทำ (None = งานนี้หยุดกลางทางไม่ได้)
         self.waiting: dict[str, asyncio.Future] = {}
         self._send_lock = asyncio.Lock()
 
@@ -105,7 +112,18 @@ class Connection:
             except Exception as e:
                 status, detail = describe_error(e)
                 await self.send({"type": "error", "req_id": req_id, "status": status, "detail": detail})
+        self.chat_req = None
         self.job = asyncio.create_task(runner())
+
+    def _stop_chat(self, target) -> bool:
+        """หยุดเฉพาะแชต ซึ่งยังไม่แก้ข้อมูลใด ๆ จนกว่าผู้ใช้จะยืนยัน
+        งานที่ยืนยันแล้ว (confirm) หยุดไม่ได้ เพราะอาจส่งคำสั่งแก้ข้อมูลไปแล้ว"""
+        if self.job is None or self.job.done() or not target or target != self.chat_req:
+            return False
+        self.job.cancel()
+        self.job = self.chat_req = None       # รับข้อความใหม่ได้ทันที
+        log.info("STOPPED tenant=%s", self.tenant_id)
+        return True
 
     async def handle(self, msg: dict) -> None:
         kind = msg.get("type")
@@ -140,8 +158,11 @@ class Connection:
         tenant, token = self.tenant_id, self.user_token
 
         if kind == "cancel":
-            rec = pending.take(str(msg.get("action_id")), tenant, token)
-            await self.send({"type": "cancelled", "req_id": req_id, "cancelled": rec is not None})
+            cancelled = orchestrator.cancel(str(msg.get("action_id")), tenant, token)
+            await self.send({"type": "cancelled", "req_id": req_id, "cancelled": cancelled})
+            return
+        if kind == "stop":
+            await self.send({"type": "stopped", "req_id": req_id, "stopped": self._stop_chat(msg.get("target"))})
             return
         if kind == "unlink":
             removed = vault.remove(self.owner, str(msg.get("agent")))
@@ -162,6 +183,7 @@ class Connection:
                 r = await orchestrator.chat(tenant, token, message, msg.get("session_id"))
                 return {"type": "reply", **r.model_dump()}
             self._start(req_id, do_chat)
+            self.chat_req = req_id
         elif kind == "confirm":
             action_id = str(msg.get("action_id"))
             rec = pending.take(action_id, tenant, token)

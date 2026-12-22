@@ -3,7 +3,8 @@
 ระดับความเสี่ยงกำหนดด้วยโค้ดจาก HTTP method (โมเดลเปลี่ยนไม่ได้):
   GET -> read, POST/PUT/PATCH -> write, DELETE -> destructive
 sub agent ปรับได้ผ่าน policy: risk (รายตัว), blocked / blocked_tags (ซ่อนและเรียกไม่ได้), labels (ชื่อไทย),
-defaults (ค่าที่ใส่ให้เองเมื่อโมเดลไม่ส่ง สำหรับ spec ที่ไม่ตรงกับพฤติกรรมจริง)
+defaults (ค่าที่ใส่ให้เองเมื่อโมเดลไม่ส่ง สำหรับ spec ที่ไม่ตรงกับพฤติกรรมจริง),
+synonyms (คำไทยของระบบนี้ -> คำอังกฤษในเอกสาร API ใช้ตอนค้น action ดู app/openapi/search.py)
 """
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -40,7 +41,7 @@ class Param:
 class Action:
     id: str                # operationId
     method: str            # GET / POST / ...
-    path: str              # /cards/{id} (ยังไม่รวม base path ของ server)
+    path: str              # /tickets/{id} (ยังไม่รวม base path ของ server)
     summary: str
     description: str
     tags: list[str]
@@ -127,6 +128,7 @@ def build_actions(spec: dict, policy: dict | None = None) -> dict[str, Action]:
     risk_override: dict = policy.get("risk", {})
     blocked = set(policy.get("blocked", []))
     blocked_tags = set(policy.get("blocked_tags", []))
+    readonly_tags = set(policy.get("readonly_tags", []))     # หมวดที่อ่านได้อย่างเดียว
     labels: dict = policy.get("labels", {})
     defaults: dict = policy.get("defaults", {})
 
@@ -140,6 +142,8 @@ def build_actions(spec: dict, policy: dict | None = None) -> dict[str, Action]:
             op_id = op.get("operationId") or f"{method}_{path}"
             tags = op.get("tags") or []
             if op_id in blocked or blocked_tags.intersection(tags):
+                continue
+            if method != "get" and readonly_tags.intersection(tags):
                 continue
 
             params: list[Param] = []

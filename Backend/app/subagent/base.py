@@ -20,7 +20,7 @@ import httpx
 
 from app.config import BASE_DIR, HTTP_TIMEOUT
 from app.errors import NotSupported, UpstreamError
-from app.schemas import PendingAction
+from app.schemas import ActionStep, PendingAction
 from app.services import bridge
 
 log = logging.getLogger("assistant")
@@ -33,13 +33,15 @@ class NativeFunction:
     """ฟังก์ชันที่เขียนด้วยโค้ด
     run(ctx, args) คืน str หรือข้อมูลที่แปลงเป็น JSON ได้
     risk = write/destructive: ไม่ถูกเรียกระหว่างแชต จะถูกเรียกหลังผู้ใช้กดยืนยันเท่านั้น
-    summarize(args): ข้อความในกล่องยืนยัน (สร้างจากโค้ด ห้ามใช้ข้อความจากโมเดล)"""
+    summarize(args): ข้อความในกล่องยืนยัน (สร้างจากโค้ด ห้ามใช้ข้อความจากโมเดล)
+    label: ชื่อสั้นที่ผู้ใช้อ่านเข้าใจ แสดงในรายการ action ของแชต (ไม่ใส่ = ใช้ name)"""
     name: str
     description: str
     input_schema: dict
     run: Callable[["AgentCtx", dict], Awaitable[Any]]
     risk: str = "read"
     summarize: Callable[[dict], str] | None = None
+    label: str | None = None
 
     def __post_init__(self):
         if self.risk not in RISK_LEVELS:
@@ -72,6 +74,13 @@ class SubAgent:
         openapi: OpenAPI | None = None,
         requires_auth: bool | None = None,
         max_rounds: int = 8,
+        ui: "UiHook | None" = None,
+        examples: tuple[str, ...] | list[str] = (),
+        present: "PresentHook | None" = None,
+        check: "CheckHook | None" = None,
+        adapt: "AdaptHook | None" = None,
+        summarize: "SummarizeHook | None" = None,
+        widget: dict | None = None,
     ):
         self.name = name
         self.title = title
@@ -86,6 +95,20 @@ class SubAgent:
         # ต้องมี token ของระบบนี้ก่อนใช้งาน (ค่าเริ่มต้น: มี openapi หรือมีวิธีล็อกอิน)
         self.requires_auth = (bool(openapi or login) if requires_auth is None else requires_auth)
         self.max_rounds = max_rounds
+        self.ui = ui
+        # ปรับผลการอ่านก่อนส่งให้โมเดล เช่น จัดข้อมูลที่ต้องจับคู่ id เองให้อยู่ในรูปที่อ่านตรง ๆ ได้
+        self.present = present
+        # ตรวจเงื่อนไขของระบบก่อนสร้างกล่องยืนยัน (ด้วยโค้ด ไม่ให้โมเดลตัดสินเอง) คืนเหตุผลถ้ายังทำไม่ได้
+        self.check = check
+        # แปลงผล API ดิบให้อยู่ในรูปที่แกนกลางเข้าใจ (เช่น ใส่ name ให้รายการที่ระบบไม่มีช่องชื่อ)
+        self.adapt = adapt
+        # รายละเอียดในกล่องยืนยันของ openapi action (ข้อความจากโค้ด แทนการแสดงพารามิเตอร์ดิบ)
+        self.summarize = summarize
+        # ตัวอย่างคำสั่งที่ widget แสดงให้ผู้ใช้ลองพิมพ์ (แกนกลางไม่รู้ว่าแต่ละระบบทำอะไรได้)
+        self.examples = tuple(examples)
+        # เมื่อฝัง widget ในหน้าเว็บของระบบนี้: widget อ่าน session ของผู้ใช้จากไหน และเรียก API ของระบบอย่างไร
+        # รูปแบบเดียวกับ "widget" ใน tenants.json (ดู app/security.py) ค่าใน tenants.json ทับค่านี้ได้
+        self.widget = widget
         self.folder: Path = BASE_DIR      # registry ตั้งค่าให้
         self.skill: str = ""              # เนื้อหา skill.md (registry โหลดให้)
         self.transport: httpx.AsyncBaseTransport | None = None  # ใส่ transport จำลองในเทสต์
@@ -94,6 +117,61 @@ class SubAgent:
 
     def __repr__(self) -> str:
         return f"SubAgent({self.name!r})"
+
+    def ui_steps(self, action: str, args: dict, result: Any, phase: str) -> list[dict]:
+        """ขั้นตอนบนหน้าจอของ action นี้ (จาก hook ui ของ agent) hook พังต้องไม่ทำให้งานหลักพัง"""
+        if self.ui is None:
+            return []
+        try:
+            steps = self.ui(action, args or {}, result, phase) or []
+        except Exception:
+            log.exception("UI hook error agent=%s action=%s phase=%s", self.name, action, phase)
+            return []
+        return [s for s in steps if _valid_step(s)]
+
+    def present_result(self, action: str, args: dict, data: Any) -> Any:
+        """ผลการอ่านในรูปที่ส่งให้โมเดล (hook present ของ agent) hook พังให้ใช้ผลเดิม"""
+        if self.present is None:
+            return data
+        try:
+            return self.present(action, args or {}, data)
+        except Exception:
+            log.exception("present hook error agent=%s action=%s", self.name, action)
+            return data
+
+    def adapt_result(self, action: str, args: dict, data: Any) -> Any:
+        """ผล API หลังผ่าน hook adapt (hook พัง = ใช้ผลเดิม)"""
+        if self.adapt is None:
+            return data
+        try:
+            return self.adapt(action, args or {}, data)
+        except Exception:
+            log.exception("adapt hook error agent=%s action=%s", self.name, action)
+            return data
+
+    async def summarize_action(self, action: str, args: dict, ctx: "AgentCtx") -> str | None:
+        """รายละเอียดในกล่องยืนยัน (hook summarize) หรือ None = ให้แกนกลางแสดงพารามิเตอร์เอง
+        hook อ่านชื่อจริงจากระบบผ่าน ctx ได้ (เช่น id บัญชี -> ชื่อบัญชี)"""
+        if self.summarize is None:
+            return None
+        try:
+            text = await self.summarize(action, args or {}, ctx)
+        except Exception:
+            log.exception("summarize hook error agent=%s action=%s", self.name, action)
+            return None
+        return text.strip() if isinstance(text, str) and text.strip() else None
+
+    async def run_check(self, action: str, args: dict, ctx: "AgentCtx") -> str | None:
+        """เหตุผลที่ยังทำ action นี้ไม่ได้ (hook check ของ agent) หรือ None
+        hook พัง = ไม่ขวาง (ระบบปลายทางยังตรวจซ้ำตอนทำจริง)"""
+        if self.check is None:
+            return None
+        try:
+            reason = await self.check(action, args or {}, ctx)
+        except Exception:
+            log.exception("check hook error agent=%s action=%s", self.name, action)
+            return None
+        return reason.strip() if isinstance(reason, str) and reason.strip() else None
 
     # ------------------------------------------------------------ openapi
     def load_spec(self, spec: dict) -> None:
@@ -179,11 +257,15 @@ class AgentCtx:
     user_msg: str = ""
     # True = ระบบนี้คือระบบที่ฝัง widget อยู่ ให้หน้าเว็บเรียก API แทน (ใช้ cookie/session ของผู้ใช้)
     via_browser: bool = False
+    # True = ระบบนี้คือระบบที่ฝัง widget อยู่ จึงพาผู้ใช้ไปดูบนหน้าจอได้ (ระบบอื่นไม่ได้เปิดอยู่ในหน้านี้)
+    is_host: bool = False
     pending: PendingAction | None = None
+    # สิ่งที่ทำกับระบบในงานนี้ตามลำดับ (ส่งกลับใน ChatResponse/ConfirmResponse.actions)
+    actions: list[ActionStep] = field(default_factory=list)
 
     async def http(self, method: str, path: str, query: dict | None = None, body=None,
                    body_format: str = "json") -> tuple[int, object]:
-        """เรียก API ของระบบนี้ path เทียบกับ base_url ของ agent เช่น /api/boards/1"""
+        """เรียก API ของระบบนี้ path เทียบกับ base_url ของ agent เช่น /api/tickets/1"""
         b = bridge.current() if self.via_browser else None
         if b is not None:
             status, data = await b.http(method, path, query or {}, body, body_format)
@@ -194,6 +276,87 @@ class AgentCtx:
     async def emit(self, text: str) -> None:
         """แสดงสถานะที่หน้าเว็บแบบเรียลไทม์ (ผ่าน WebSocket hub)"""
         await bridge.emit(self.owner, {"type": "status", "agent": self.agent.name, "text": text})
+
+    async def show(self, action: str, args: dict, result: Any, phase: str,
+                   risk: str = "read") -> list[dict]:
+        """พาผู้ใช้ไปดูบนหน้าจอของระบบที่ฝัง widget (เปลี่ยนหน้า / ไฮไลต์) ตาม hook ui ของ agent
+        phase: read = หลังอ่านข้อมูล, pending = ตอนรอยืนยัน, done = หลังทำรายการเสร็จ
+        คืนขั้นตอนที่ส่งไป (ใช้แนบกับรายการ action ให้ผู้ใช้กดดูซ้ำได้)"""
+        if not self.is_host:
+            return []
+        steps = self.agent.ui_steps(action, args, result, phase)
+        if not steps:
+            return []
+        if phase == "pending" and risk == "destructive":
+            for s in steps:
+                if s["do"] == "highlight":
+                    s.setdefault("tone", "danger")
+        await bridge.emit(self.owner, {"type": "ui", "agent": self.agent.name, "phase": phase,
+                                       "steps": steps})
+        return steps
+
+    async def record(self, action: str, label: str, risk: str, phase: str, *,
+                     target: str | None = None, request: str | None = None,
+                     detail: str | None = None, ui: list[dict] | None = None) -> ActionStep:
+        """บันทึกหนึ่งขั้นที่ทำกับระบบ และส่งไปแสดงในรายการ action ของแชตทันที (ข้อความ "action")"""
+        step = ActionStep(agent=self.agent.name, agent_title=self.agent.title, action=action,
+                          label=label or action, risk=risk, phase=phase, target=target,
+                          request=request, detail=detail, ui=ui or [])
+        self.actions.append(step)
+        await bridge.emit(self.owner, {"type": "action", **step.model_dump()})
+        return step
+
+
+# ---------------------------------------------------------------- ขั้นตอนบนหน้าจอ (ui)
+#
+# hook ui(action, args, result, phase) -> list[step] ของแต่ละ agent บอกว่าหลังทำ action นี้
+# ควรพาผู้ใช้ไปดูตรงไหน (หน้าจอและ selector เป็นความรู้เฉพาะระบบ อยู่ใน agents/<ระบบ>/ เท่านั้น)
+# step ที่ widget รู้จัก:
+#   {"do": "navigate", "path": "/tickets/1"}                    เปลี่ยนหน้า (path ภายในเว็บเดียวกันเท่านั้น)
+#   {"do": "highlight", "selector": "...", "text": "คำอธิบาย",  เลื่อนไปหา + วาดกรอบ + เคอร์เซอร์ชี้
+#    "tone": "info"|"danger", "wait": ms}                        wait = รอให้องค์ประกอบโผล่ (ค่าเริ่มต้น 5000)
+
+UiHook = Callable[[str, dict, Any, str], "list[dict] | None"]
+# present(action, args, data) -> data ที่จะส่งให้โมเดล (id/ข้อมูลดิบยังถูกใช้ตรวจ id ตามเดิม)
+PresentHook = Callable[[str, dict, Any], Any]
+# adapt(action, args, data) -> data ที่แกนกลางใช้ทุกที่ (ตรวจ id, ชื่อในกล่องยืนยัน, ui, present)
+AdaptHook = Callable[[str, dict, Any], Any]
+# summarize(action, args, ctx) -> รายละเอียดในกล่องยืนยัน หรือ None (async: อ่านชื่อจริงจากระบบได้)
+SummarizeHook = Callable[[str, dict, "AgentCtx"], Awaitable["str | None"]]
+# check(action, args, ctx) -> เหตุผลที่ยังทำไม่ได้ (ข้อความถึงผู้ใช้) หรือ None = ทำต่อได้
+CheckHook = Callable[[str, dict, "AgentCtx"], Awaitable["str | None"]]
+UI_TONES = ("info", "danger")
+
+
+def navigate(path: str, *, reload: bool = False) -> dict:
+    """reload=True สำหรับเว็บที่ไม่ใช่ SPA: widget รอให้งานที่กำลังทำเสร็จ เก็บแชตไว้ แล้วโหลดหน้าใหม่
+    ขั้นตอนที่ตามหลังจะทำต่อบนหน้าใหม่"""
+    step = {"do": "navigate", "path": path}
+    if reload:
+        step["reload"] = True
+    return step
+
+
+def highlight(selector: str, text: str = "", *, tone: str | None = None, wait: int | None = None) -> dict:
+    step = {"do": "highlight", "selector": selector, "text": text}
+    if tone:
+        step["tone"] = tone
+    if wait is not None:
+        step["wait"] = wait
+    return step
+
+
+def _valid_step(s) -> bool:
+    if not isinstance(s, dict):
+        return False
+    if s.get("do") == "navigate":
+        p = s.get("path")
+        return (isinstance(p, str) and p.startswith("/") and not p.startswith("//") and "\\" not in p
+                and isinstance(s.get("reload", False), bool))
+    if s.get("do") == "highlight":
+        return (isinstance(s.get("selector"), str) and bool(s["selector"].strip())
+                and isinstance(s.get("text", ""), str) and s.get("tone", "info") in UI_TONES)
+    return False
 
 
 # ---------------------------------------------------------------- ตัวช่วย

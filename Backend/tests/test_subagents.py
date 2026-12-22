@@ -170,15 +170,6 @@ def test_host_agent_uses_page_token(monkeypatch, setup):
     assert {a.name: a.linked for a in status} == {"sysa": True, "sysb": False}
 
 
-def test_planka_search_finds_actions():
-    cat = registry.get_agent("planka").catalog
-    assert cat.use_search
-    assert cat.search("ลบการ์ด", 1)[0]["action_id"] == "deleteCard"
-    assert cat.search("create list", 1)[0]["action_id"] == "createList"
-    assert cat.search("list boards", 1)[0]["action_id"] == "getBoard"
-    assert all(a["action_id"] != "getUsers" for a in cat.search("users", 20))   # ถูก block
-
-
 # ------------------------------------------------------------------ WebSocket
 
 def _recv_until(ws, kind):
@@ -230,3 +221,61 @@ def test_websocket_chat_with_browser_call_and_confirm(monkeypatch, setup):
             ws.send_json({"type": "confirm", "action_id": "nope", "req_id": "c"})
             err, _ = _recv_until(ws, "confirmed")
             assert err["type"] == "error" and err["status"] == 404
+
+
+# ------------------------------------------- ผลของการยืนยัน/ยกเลิก ต้องกลับเข้าบทสนทนา
+
+def test_confirm_and_cancel_outcomes_reach_the_next_turn(monkeypatch, setup):
+    """เหตุการณ์จริง: สั่งลบโปรเจกต์ -> ต้องลบบอร์ดก่อน -> ยืนยันลบบอร์ด -> สั่งลบโปรเจกต์อีกครั้ง
+    ข้อความถัดไปโมเดลต้องเห็นว่าลบบอร์ดไปแล้ว ไม่ใช่เห็นแค่ "กรุณากดยืนยัน" แล้วเข้าใจว่ายังไม่ได้ลบ"""
+    run(orchestrator.link("c1", "user-a", "sysb", "somchai", "pw"))
+    histories = []
+
+    async def fake(history, user_msg, toolset, ctx):
+        histories.append([dict(m) for m in history])
+        if "ปากกา" in user_msg or "ดินสอ" in user_msg:
+            await toolset.run("add_item", {"name": "ปากกา" if "ปากกา" in user_msg else "ดินสอ"}, ctx)
+            return "กรุณากดยืนยันในหน้าจอ"
+        return "รับทราบ"
+    monkeypatch.setattr(llm, "run_tools", fake)
+
+    r = run(orchestrator.chat("c1", "user-a", "เพิ่มของในคลัง ปากกา"))
+    rec = pending.take(r.pending_action.id, "c1", "user-a")
+    run(orchestrator.confirm(rec, "c1", "user-a"))
+
+    run(orchestrator.chat("c1", "user-a", "ในคลังมีอะไร", r.session_id))
+    last = histories[-1][-1]
+    assert last["role"] == "assistant"
+    assert "ผู้ใช้กดยืนยันแล้ว" in last["content"] and "ปากกา" in last["content"]
+    assert "ไม่เป็นปัจจุบัน" in last["content"]               # บอกโมเดลให้อ่านข้อมูลใหม่
+
+    r2 = run(orchestrator.chat("c1", "user-a", "เพิ่มของในคลัง ดินสอ", r.session_id))
+    assert orchestrator.cancel(r2.pending_action.id, "c1", "user-b") is False   # คนอื่นยกเลิกแทนไม่ได้
+    assert orchestrator.cancel(r2.pending_action.id, "c1", "user-a") is True
+    run(orchestrator.chat("c1", "user-a", "ในคลังมีอะไร", r.session_id))
+    assert "ผู้ใช้กดยกเลิก" in histories[-1][-1]["content"] and "ดินสอ" in histories[-1][-1]["content"]
+    # roles ยังสลับกัน user/assistant (บาง API บังคับ)
+    roles = [m["role"] for m in histories[-1]]
+    assert all(a != b for a, b in zip(roles, roles[1:]))
+    vault.remove(orchestrator.owner_of("c1", "user-a"), "sysb")
+
+
+def test_failed_confirm_is_noted_too(monkeypatch, setup):
+    run(orchestrator.link("c1", "user-a", "sysb", "somchai", "pw"))
+
+    async def fake(history, user_msg, toolset, ctx):
+        await toolset.run("add_item", {"name": "ยางลบ"}, ctx)
+        return "กรุณากดยืนยันในหน้าจอ"
+    monkeypatch.setattr(llm, "run_tools", fake)
+    r = run(orchestrator.chat("c1", "user-a", "เพิ่มของในคลัง ยางลบ"))
+
+    async def boom(ctx, args):
+        from app.errors import UpstreamError
+        raise UpstreamError("คลังเต็ม")
+    monkeypatch.setattr(setup["other"].functions["add_item"], "run", boom)
+    rec = pending.take(r.pending_action.id, "c1", "user-a")
+    with pytest.raises(Exception):
+        run(orchestrator.confirm(rec, "c1", "user-a"))
+    sess = orchestrator._sessions[rec.session]
+    assert "ทำไม่สำเร็จ" in sess.history[-1]["content"] and "คลังเต็ม" in sess.history[-1]["content"]
+    vault.remove(orchestrator.owner_of("c1", "user-a"), "sysb")

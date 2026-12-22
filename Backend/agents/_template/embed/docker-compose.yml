@@ -1,0 +1,34 @@
+# <ชื่อระบบ> สำหรับพัฒนาและทดสอบ + ฝัง widget ผู้ช่วยโดยไม่แก้โค้ดของระบบ
+#
+#   copy .env.example .env   แล้วตั้งค่า
+#   docker compose up -d
+#   เปิด http://localhost:<port>  (ผ่าน nginx กลางที่แทรก widget ให้)
+#
+# ข้อกำหนด (tests/test_agent_standard.py ตรวจให้):
+# - name: <ชื่อ>-assistant
+# - ใช้ image ของระบบที่ระบุเวอร์ชันตายตัว ห้ามใช้ latest
+# - service proxy ใช้ nginx กลาง ../../../embed/inject.conf.template เท่านั้น (ไม่มี nginx ของตัวเอง)
+# - port ของ proxy ต้องไม่ซ้ำกับระบบอื่น (ดูตาราง port ใน README.md หลัก)
+name: <ชื่อ>-assistant
+
+services:
+  app:
+    image: <image ของระบบ>:<เวอร์ชัน>
+    env_file: .env
+    restart: unless-stopped
+
+  proxy:
+    image: mirror.gcr.io/library/nginx:alpine
+    ports:
+      - "<port>:80"
+    volumes:
+      - ../../../embed/inject.conf.template:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      UPSTREAM: http://app:<port ภายในของระบบ>
+      ASSISTANT_URL: ${ASSISTANT_URL:?ตั้ง ASSISTANT_URL ใน .env}
+      ASSISTANT_WS: ${ASSISTANT_WS:?ตั้ง ASSISTANT_WS ใน .env}
+      ASSISTANT_TENANT: ${ASSISTANT_TENANT:?ตั้ง ASSISTANT_TENANT ใน .env}
+      ASSISTANT_KEY: ${ASSISTANT_KEY:?ตั้ง ASSISTANT_KEY ใน .env}
+    depends_on:
+      - app
+    restart: unless-stopped

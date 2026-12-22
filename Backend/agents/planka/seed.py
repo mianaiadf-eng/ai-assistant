@@ -1,8 +1,8 @@
 """สร้างข้อมูลตารางสอบตัวอย่างใน Planka (สำหรับทดสอบในเครื่องเท่านั้น)
 
 รัน (จากโฟลเดอร์ Backend):
-    .venv\\Scripts\\python scripts\\seed_planka.py [base_url] [username] [password]
-ค่าเริ่มต้น: http://localhost:3000 demo demo
+    .venv\\Scripts\\python agents\\planka\\seed.py [base_url] [username] [password]
+ค่าเริ่มต้น: http://localhost:8091 demo demo (Planka ใน agents/planka/embed)
 
 สิ่งที่สร้าง: โปรเจกต์ "มหาวิทยาลัยทดสอบ" > บอร์ด "ตารางสอบ"
   ลิสต์ "สอบกลางภาค", "สอบปลายภาค", "งานที่ต้องทำ"
@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:3000"
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8091"
 USER = sys.argv[2] if len(sys.argv) > 2 else "demo"
 PASS = sys.argv[3] if len(sys.argv) > 3 else "demo"
 PROJECT_NAME = "มหาวิทยาลัยทดสอบ"

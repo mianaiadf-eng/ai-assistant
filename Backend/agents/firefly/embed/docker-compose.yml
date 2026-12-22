@@ -1,0 +1,56 @@
+# Firefly III สำหรับพัฒนาและทดสอบ + ฝัง widget ผู้ช่วยโดยไม่แก้โค้ด Firefly
+#
+#   copy .env.example .env   แล้วตั้ง APP_KEY / รหัสผ่านฐานข้อมูล / ASSISTANT_KEY
+#   docker compose up -d
+#   เปิด http://localhost:8090  (ผ่าน nginx ที่แทรก widget ให้)
+#
+# ข้อมูลอยู่ใน volume firefly_db / firefly_upload  (`docker compose down -v` = ลบข้อมูลทั้งหมด)
+name: firefly-assistant
+
+services:
+  app:
+    image: fireflyiii/core:version-6.7.21
+    env_file: .env
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: "5432"
+      APP_URL: http://localhost:8090
+      TRUSTED_PROXIES: "**"
+    volumes:
+      - firefly_upload:/var/www/html/storage/upload
+    depends_on:
+      - db
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-firefly}
+      POSTGRES_USER: ${DB_USERNAME:-firefly}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?ตั้ง DB_PASSWORD ใน .env}
+    env_file: .env
+    volumes:
+      - firefly_db:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  # หน้าเว็บ Firefly ผ่าน nginx กลาง (Backend/embed/inject.conf.template): แทรก widget และปรับ CSP
+  proxy:
+    image: mirror.gcr.io/library/nginx:alpine
+    ports:
+      - "8090:80"
+    volumes:
+      - ../../../embed/inject.conf.template:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      UPSTREAM: http://app:8080
+      ASSISTANT_URL: ${ASSISTANT_URL:?ตั้ง ASSISTANT_URL ใน .env}
+      ASSISTANT_WS: ${ASSISTANT_WS:?ตั้ง ASSISTANT_WS ใน .env}
+      ASSISTANT_TENANT: ${ASSISTANT_TENANT:?ตั้ง ASSISTANT_TENANT ใน .env}
+      ASSISTANT_KEY: ${ASSISTANT_KEY:?ตั้ง ASSISTANT_KEY ใน .env}
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  firefly_db:
+  firefly_upload:

@@ -1,18 +1,24 @@
 /*
  * AI Assistant widget (เชื่อมต่อแบบ WebSocket)
  * ฝังในหน้าเว็บใดก็ได้:
- *   <script src="http://localhost:8000/widget.js" data-tenant="planka-api" data-key="pk_..."></script>
+ *   <script src="https://<assistant>/widget.js" data-tenant="<client id>" data-key="pk_..."></script>
  * - data-api    : URL ของ assistant (ค่าเริ่มต้น = ที่อยู่ของไฟล์นี้)
  * - data-tenant : client id (ระบบที่ฝัง widget)
  * - data-key    : public key ของ client (ฝังในหน้าเว็บได้ ใช้ได้เฉพาะ client นี้และเว็บที่อนุญาต)
  *
- * ตัวตนผู้ใช้:
- * - client ตั้งค่า widget.token (เช่น cookie ของระบบหลัก) -> ใช้ session ที่ผู้ใช้ล็อกอินอยู่แล้ว
- *   ปุ่มแชตแสดงเฉพาะตอนล็อกอินระบบหลักอยู่ และ API ของระบบนี้ถูกเรียกจากหน้าเว็บนี้ (cookie ของผู้ใช้)
- * - ไม่ตั้งค่า -> widget สร้างรหัสผู้ใช้ชั่วคราวเอง
+ * ตัวตนผู้ใช้ (ตั้งใน tenants.json ของ client ไม่ต้องแก้ไฟล์นี้):
+ * - widget.token = ที่อยู่ของ token ในหน้าเว็บระบบหลัก (cookie / localStorage / sessionStorage / meta / global)
+ *   -> ใช้ session ที่ผู้ใช้ล็อกอินอยู่แล้ว ปุ่มแชตแสดงเฉพาะตอนล็อกอินระบบหลักอยู่
+ *   และ API ของระบบนี้ถูกเรียกจากหน้าเว็บนี้ (cookie ของผู้ใช้)
+ * - widget.request = วิธีแนบตัวตนตอนเรียก API นั้น (header ยืนยันตัวตน, CSRF, header เพิ่มเติม)
+ * - ไม่ตั้ง token -> widget สร้างรหัสผู้ใช้ชั่วคราวเอง
  * ระบบอื่น ๆ ผู้ใช้ผูกบัญชีทีละระบบผ่าน auth กลาง (ฟอร์มจะขึ้นเองเมื่อจำเป็น)
  *
- * แสดงสถานะแบบเรียลไทม์ผ่าน WebSocket hub (เช่น "ส่งให้ผู้ช่วยของ Planka", "กำลังอ่านข้อมูล ...")
+ * แสดงสถานะแบบเรียลไทม์ผ่าน WebSocket hub (เช่น "ส่งให้ผู้ช่วยของ <ระบบ>", "กำลังอ่านข้อมูล ...")
+ * รายการ action (ข้อความ "action"): ทุกครั้งที่ผู้ช่วยแตะระบบจริง จะมีบรรทัดค้างไว้ในแชต บอกระบบ สิ่งที่ทำ
+ *   รายการที่เกี่ยวข้อง และ endpoint ที่เรียก ถ้าเป็นระบบที่ฝัง widget กด "ดูบนหน้าจอ" เพื่อชี้ตำแหน่งซ้ำได้
+ * พาผู้ใช้ไปดูบนหน้าจอ (ข้อความ "ui" จากเซิร์ฟเวอร์): เปลี่ยนหน้าแบบ SPA, เลื่อนไปหา + ไฮไลต์ + เคอร์เซอร์ชี้
+ * - หน้าเว็บที่มี router ของตัวเอง: ฟัง "ai-assistant:navigate" แล้วเรียก event.preventDefault() เพื่อเปลี่ยนหน้าเอง
  * ใช้ Shadow DOM เพื่อไม่ให้ style ชนกับหน้าเว็บที่ฝัง
  */
 (function () {
@@ -23,7 +29,8 @@
   var script = document.currentScript;
   var ds = (script && script.dataset) || {};
   var API = (ds.api || (script ? new URL(script.src).origin : "http://localhost:8000")).replace(/\/$/, "");
-  var TENANT = ds.tenant || "planka-api";
+  var TENANT = ds.tenant || "";
+  if (!TENANT) { console.warn("[ai-assistant] ต้องใส่ data-tenant ใน <script> ของ widget"); return; }
   var STORE = "aiAssistant:" + TENANT + ":";
 
   function load(k, persist) {
@@ -45,7 +52,8 @@
     key: ds.key || load("key"),
     session: load("session"),
     busy: false,
-    hostToken: null,     // {from: "cookie", name: "..."} เมื่อใช้ session ของระบบหลัก
+    hostToken: null,     // {from, name, field?} เมื่อใช้ session ของระบบหลัก
+    hostReq: null,       // {auth: {header, prefix}|null, csrf: {from, name, header}|null, headers: {}}
     hostAgent: null,     // sub agent ของระบบที่ฝัง widget อยู่
     lastToken: "",
     ws: null,
@@ -54,7 +62,14 @@
     seq: 0,
     waiting: {},         // req_id -> {resolve, reject}
     status: null,        // แถบสถานะของงานที่กำลังทำ
+    trail: null,         // รายการ action ของงานที่กำลังทำ
+    confirming: false,   // กำลังทำรายการที่ยืนยันแล้ว
+    nextPage: null,      // หน้าที่จะโหลดเมื่องานเสร็จ (navigate แบบ reload ของเว็บที่ไม่ใช่ SPA)
+    chatReq: null,       // req_id ของแชตที่กำลังทำ (ใช้ตอนกดยกเลิก)
+    sentAt: 0,
     agents: [],
+    uiDone: 0,           // จำนวนครั้งที่เซิร์ฟเวอร์พาไปดูผลหลังทำรายการ (มี = ไม่ต้องแสดงปุ่มรีเฟรช)
+    greeting: null,      // ข้อความต้อนรับ (แทนด้วยตัวอย่างคำสั่งเมื่อรู้รายชื่อระบบ)
   };
 
   function readCookie(name) {
@@ -68,8 +83,36 @@
     return "";
   }
 
+  // อ่านค่าตามทาง "a.b.c" ทีละชั้น (ไม่ใช้ eval)
+  function dig(obj, path) {
+    var parts = String(path).split(".");
+    for (var i = 0; i < parts.length && obj != null; i++) obj = obj[parts[i]];
+    return obj;
+  }
+
+  // อ่านค่าจากหน้าเว็บระบบหลักตามค่าตั้ง {from, name, field?} (ใช้กับ token และ CSRF)
+  function readSource(src) {
+    var v = "";
+    try {
+      if (src.from === "cookie") v = readCookie(src.name);
+      else if (src.from === "localStorage") v = localStorage.getItem(src.name);
+      else if (src.from === "sessionStorage") v = sessionStorage.getItem(src.name);
+      else if (src.from === "meta") {
+        var metas = document.getElementsByTagName("meta");
+        for (var i = 0; i < metas.length; i++) {
+          if (metas[i].getAttribute("name") === src.name) { v = metas[i].getAttribute("content"); break; }
+        }
+      } else if (src.from === "global") v = dig(window, src.name);
+      if (src.field) {                    // ค่าที่เก็บเป็น JSON เช่น localStorage "auth" = {"token": "..."}
+        if (typeof v === "string") v = JSON.parse(v);
+        v = dig(v, src.field);
+      }
+    } catch (e) { return ""; }
+    return typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
+  }
+
   function getToken() {
-    if (state.hostToken) return state.hostToken.from === "cookie" ? readCookie(state.hostToken.name) : "";
+    if (state.hostToken) return readSource(state.hostToken);
     var id = load("anon", true);
     if (!id) { id = randomId(); save("anon", id, true); }
     return id;
@@ -116,12 +159,30 @@
     '.btn[disabled]{opacity:.5;cursor:default}' +
     '.foot{display:flex;gap:8px;padding:10px;border-top:1px solid #d9dfdb;background:#fff}' +
     '.foot textarea{flex:1;resize:none;border:1px solid #d9dfdb;border-radius:8px;padding:8px;font-size:14px;height:42px}' +
-    '.send{background:#1f6b5c;color:#fff}' +
+    '.send{background:#1f6b5c;color:#fff}.send.stop{background:#a8352d}' +
     '.keyform{padding:18px;display:flex;flex-direction:column;gap:10px;font-size:14px}' +
     '.keyform label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#5d6963}' +
     '.keyform input{border:1px solid #d9dfdb;border-radius:8px;padding:8px;font-size:14px}' +
+    '.trail{flex-shrink:0;align-self:flex-start;max-width:92%;border-left:2px solid #c9d2cd;padding:1px 0 1px 10px;' +
+    'display:flex;flex-direction:column;gap:5px;font-size:12.5px;line-height:1.45;color:#3c4742}' +
+    '.card .trail{align-self:stretch;max-width:none}' +
+    '.step{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px}' +
+    '.badge{border-radius:999px;padding:0 7px;font-size:11px;font-weight:600;background:#e7ebe8;color:#3c4742;white-space:nowrap}' +
+    '.badge.pending{background:#f5e9cf;color:#7a520b}.badge.done{background:#dcefe7;color:#17584b}' +
+    '.badge.failed,.badge.pending.destructive{background:#f8e3e1;color:#a8352d}' +
+    '.step .where{font-weight:600;color:#1d2421}' +
+    '.step .req{flex-basis:100%;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#6b7771;word-break:break-all}' +
+    '.step .look{border:0;background:none;padding:0;color:#1f6b5c;text-decoration:underline;cursor:pointer;font-size:12px}' +
     '.dots::after{content:"";animation:d 1.2s steps(4) infinite}@keyframes d{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}' +
-    '@media (prefers-reduced-motion:reduce){.dots::after{animation:none;content:"..."}}' +
+    '.spot{position:fixed;pointer-events:none;border:3px solid #2fa37f;border-radius:10px;' +
+    'box-shadow:0 0 0 4px rgba(47,163,127,.28),0 0 0 100vmax rgba(10,20,16,.16)}' +
+    '.spot.danger{border-color:#d0453a;box-shadow:0 0 0 4px rgba(208,69,58,.28),0 0 0 100vmax rgba(10,20,16,.16)}' +
+    '.spot.tap{animation:tap .5s ease-out}@keyframes tap{40%{transform:scale(1.035)}}' +
+    '.spot-tip{position:fixed;pointer-events:none;max-width:260px;background:#1d2421;color:#fff;font-size:13px;' +
+    'line-height:1.5;padding:6px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25)}' +
+    '.spot-tip.danger{background:#a8352d}' +
+    '.spot-cursor{position:fixed;left:0;top:0;width:28px;height:28px;pointer-events:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}' +
+    '@media (prefers-reduced-motion:reduce){.dots::after{animation:none;content:"..."}.spot.tap{animation:none}}' +
     '</style>' +
     '<button class="fab" id="fab" aria-label="เปิดผู้ช่วย AI" title="ผู้ช่วย AI">💬</button>' +
     '<section class="panel" id="panel" hidden aria-label="ผู้ช่วย AI">' +
@@ -190,7 +251,11 @@
 
   function setBusy(b) {
     state.busy = b;
-    $("send").disabled = b || !state.ready;
+    var s = $("send");                       // ระหว่างทำงาน ปุ่มส่งกลายเป็นปุ่มยกเลิก
+    s.disabled = !state.ready;
+    s.textContent = b ? "ยกเลิก" : "ส่ง";
+    s.title = b ? "ยกเลิกคำสั่งที่กำลังทำ" : "";
+    s.classList.toggle("stop", b);
     $("input").disabled = b;
   }
 
@@ -263,7 +328,16 @@
       if (state.status) state.status.innerHTML = '<span class="dots">' + esc(m.text) + "</span>";
       return;
     }
-    if (m.type === "ready") { setConn(true, "เชื่อมต่อแล้ว"); renderAgents(m.agents); }
+    if (m.type === "action") {
+      if (state.trail) addStep(state.trail, m);
+      return;
+    }
+    if (m.type === "ui") {
+      if (m.phase === "done") state.uiDone++;
+      runUi(m.steps, m.phase);
+      return;
+    }
+    if (m.type === "ready") { setConn(true, "เชื่อมต่อแล้ว"); renderAgents(m.agents); showExample(); }
     if (m.type === "linked") renderAgents(m.agents);
     if (m.type === "error" && !m.req_id) { add("err", esc(m.detail || "เกิดข้อผิดพลาด")); return; }
     var w = m.req_id && state.waiting[m.req_id];
@@ -284,11 +358,17 @@
     var url = new URL(c.path, location.origin);
     Object.keys(c.query || {}).forEach(function (k) { url.searchParams.set(k, c.query[k]); });
     if (url.origin !== location.origin) return { status: 400, body: { message: "origin ไม่ถูกต้อง" } };
-    var opts = {
-      method: method,
-      credentials: "same-origin",
-      headers: { "Authorization": "Bearer " + getToken() },
-    };
+    var req = state.hostReq || {}, headers = {};
+    Object.keys(req.headers || {}).forEach(function (k) { headers[k] = req.headers[k]; });
+    if (req.auth) {                         // ไม่ตั้ง = ใช้ cookie ของหน้าเว็บอย่างเดียว
+      var tok = getToken();
+      if (tok) headers[req.auth.header] = (req.auth.prefix || "") + tok;
+    }
+    if (req.csrf) {
+      var csrf = readSource(req.csrf);
+      if (csrf) headers[req.csrf.header] = csrf;
+    }
+    var opts = { method: method, credentials: "same-origin", headers: headers };
     if (c.body !== null && c.body !== undefined && method !== "GET") {
       var formVal = function (v) {
         return typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
@@ -367,16 +447,92 @@
     p.addEventListener("keydown", function (e) { if (e.key === "Enter") submit(); });
   }
 
+  // ------------------------------------------------------- รายการ action ในแชต
+  // ข้อมูลทุกช่องมาจากโค้ดฝั่งเซิร์ฟเวอร์ (ActionStep) ไม่ใช่ข้อความจากโมเดล ใส่ด้วย textContent เสมอ
+  var PHASE_TH = { read: "อ่าน", pending: "รอยืนยัน", done: "ทำแล้ว", failed: "ไม่สำเร็จ" };
+
+  function newTrail(parent, before) {
+    var t = document.createElement("div");
+    t.className = "trail";
+    t.hidden = true;
+    t.setAttribute("role", "list");
+    t.setAttribute("aria-label", "สิ่งที่ผู้ช่วยทำกับระบบ");
+    parent.insertBefore(t, before || null);
+    return t;
+  }
+
+  function span(cls, text) {
+    var e = document.createElement("span");
+    e.className = cls;
+    e.textContent = text;
+    return e;
+  }
+
+  function addStep(trail, s) {
+    var row = document.createElement("div");
+    row.className = "step";
+    row.setAttribute("role", "listitem");
+    var destructive = s.risk === "destructive";
+    var badge = PHASE_TH[s.phase] || s.phase;
+    if (destructive && s.phase === "pending") badge = "รอยืนยันการลบ";
+    if (destructive && s.phase === "done") badge = "ลบแล้ว";
+    row.appendChild(span("badge " + s.phase + (destructive ? " destructive" : ""), badge));
+    row.appendChild(span("where", s.agent_title || s.agent || ""));
+    var what = "· " + (s.label || s.action || "");
+    if (s.target) what += " “" + s.target + "”";
+    if (s.detail) what += " — " + s.detail;
+    row.appendChild(span("what", what));
+    // ระบบที่ฝัง widget: กดเพื่อชี้ตำแหน่งบนหน้าจออีกครั้ง
+    if (Array.isArray(s.ui) && s.ui.length && s.phase !== "failed") {
+      var look = document.createElement("button");
+      look.type = "button";
+      look.className = "look";
+      look.textContent = "ดูบนหน้าจอ";
+      look.addEventListener("click", function () {
+        uiRun++;
+        clearSpot();
+        runUi(s.ui, s.phase === "pending" ? "pending" : "read");
+      });
+      row.appendChild(look);
+    }
+    if (s.request) row.appendChild(span("req", s.request));
+    trail.appendChild(row);
+    trail.hidden = false;
+    body.scrollTop = body.scrollHeight;
+  }
+
+  // คำตอบจากเซิร์ฟเวอร์มีรายการครบ (ใช้แทนสิ่งที่ได้ระหว่างทาง เผื่อมีเหตุการณ์ตกหล่น)
+  function fillTrail(trail, list) {
+    if (!trail) return;
+    if (Array.isArray(list)) {
+      trail.innerHTML = "";
+      list.forEach(function (s) { addStep(trail, s); });
+    }
+    if (!trail.childElementCount) trail.remove();
+  }
+
   // ----------------------------------------------------------------- chat
   async function send(text) {
     add("msg me", esc(text));
+    var trail = state.trail = newTrail(body);
     state.status = add("sys", '<span class="dots">กำลังคิด</span>');
     setBusy(true);
     try {
-      var d = await request({ type: "chat", message: text, session_id: state.session || null });
+      var msg = { type: "chat", message: text, session_id: state.session || null };
+      var job = request(msg);
+      state.chatReq = msg.req_id;
+      state.sentAt = Date.now();
+      var d = await job;
+      if (d.type === "stopped") {
+        state.status.remove();
+        fillTrail(trail);                         // เก็บสิ่งที่อ่านไปแล้วก่อนยกเลิกไว้ให้เห็น
+        add("sys", "ยกเลิกคำสั่งแล้ว ไม่มีการเปลี่ยนแปลง");
+        return;
+      }
       state.session = d.session_id;
       save("session", state.session);
       state.status.remove();
+      fillTrail(trail, d.actions);
       var who = d.agent_title && state.agents.length > 1 ? '<div class="who">' + esc(d.agent_title) + "</div>" : "";
       add("msg bot", who + md(d.reply || ""));
       if (d.pending_action) renderConfirm(d.pending_action);
@@ -386,12 +542,28 @@
       }
     } catch (ex) {
       state.status.remove();
+      fillTrail(trail);
       add("err", esc(ex.message));
     } finally {
       state.status = null;
+      state.trail = null;
+      state.chatReq = null;
       setBusy(false);
+      if (state.nextPage) flushPage();
       $("input").focus();
     }
+  }
+
+  // กดปุ่มซ้ำระหว่างทำงาน = ยกเลิก: หน้าจอหยุดรอทันที และบอกเซิร์ฟเวอร์ให้หยุดเรียกโมเดล
+  // (แชตยังไม่แก้ข้อมูลจนกว่าจะกดยืนยัน คำตอบที่มาถึงช้ากว่าการยกเลิกจะถูกทิ้ง)
+  function stopChat() {
+    var id = state.chatReq, w = id && state.waiting[id];
+    if (!w || Date.now() - state.sentAt < 400) return;    // กันดับเบิลคลิกตอนส่งกลายเป็นยกเลิก
+    delete state.waiting[id];
+    raw({ type: "stop", target: id });
+    uiRun++;
+    clearSpot();
+    w.resolve({ type: "stopped" });
   }
 
   // ป๊อปอัปยืนยัน: ข้อความ summary สร้างจากโค้ดฝั่งเซิร์ฟเวอร์ ไม่ใช่จากโมเดล
@@ -409,14 +581,25 @@
     };
     ok.addEventListener("click", async function () {
       ok.disabled = cancel.disabled = true;
+      state.confirming = true;
+      var trail = state.trail = newTrail(box, box.querySelector(".row"));
       state.status = add("sys", '<span class="dots">กำลังทำรายการ</span>');
+      var shownBefore = state.uiDone;
       try {
         var d = await request({ type: "confirm", action_id: pa.id });
+        fillTrail(trail, d.actions);
         done("✓ " + d.message);
-        if ((d.agent || pa.agent) === state.hostAgent) hostChanged(box, pa);
+        // เซิร์ฟเวอร์พาไปดูผลแล้ว = หน้าจออัปเดตแล้ว ไม่ต้องรีเฟรช
+        if ((d.agent || pa.agent) === state.hostAgent && state.uiDone === shownBefore) hostChanged(box, pa);
       }
-      catch (ex) { done("ทำไม่สำเร็จ: " + ex.message, true); }
-      finally { if (state.status) state.status.remove(); state.status = null; }
+      catch (ex) { fillTrail(trail); done("ทำไม่สำเร็จ: " + ex.message, true); }
+      finally {
+        if (state.status) state.status.remove();
+        state.status = null;
+        state.trail = null;
+        state.confirming = false;
+        if (state.nextPage) flushPage();
+      }
     });
     cancel.addEventListener("click", async function () {
       ok.disabled = cancel.disabled = true;
@@ -453,8 +636,182 @@
     save("transcript", "");
     body.innerHTML = html;
     // ปุ่มของกล่องยืนยันที่ค้างอยู่ใช้ต่อไม่ได้หลังโหลดหน้าใหม่
-    Array.prototype.forEach.call(body.querySelectorAll(".card .btn"), function (b) { b.remove(); });
+    Array.prototype.forEach.call(body.querySelectorAll(".card .btn, .step .look"), function (b) { b.remove(); });
     body.scrollTop = body.scrollHeight;
+  }
+
+  // ------------------------------------------------- พาไปดูบนหน้าจอ (ข้อความ "ui")
+  // ทำทีละขั้นตามลำดับที่ได้รับ: navigate = เปลี่ยนหน้า, highlight = เลื่อนไปหา + กรอบ + คำอธิบาย + เคอร์เซอร์ชี้
+  var uiQueue = Promise.resolve();
+  var uiRun = 0;                  // เพิ่มเมื่อผู้ใช้ยกเลิก: ขั้นที่ค้างในคิวของงานเดิมไม่ต้องทำต่อ
+  var spot = null;
+  var reduceMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  var CURSOR_SVG = '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">' +
+    '<path d="M4 2l16 9.5-7 1.6-3.6 6.9z" fill="#fff" stroke="#1d2421" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function runUi(steps, phase) {
+    var run = uiRun, list = Array.isArray(steps) ? steps : [];
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      if (s && s.do === "navigate" && s.reload) {       // เว็บที่ไม่ใช่ SPA: ขั้นที่เหลือไปทำบนหน้าใหม่
+        planPage(s.path, list.slice(i + 1), phase, run);
+        return;
+      }
+      queueStep(s, phase, run);
+    }
+  }
+
+  function queueStep(s, phase, run) {
+    uiQueue = uiQueue.then(function () {
+      if (run !== uiRun) return;
+      if (s && s.do === "navigate") return goTo(s.path);
+      if (s && s.do === "highlight") return spotlight(s, phase, run);
+    }).catch(function () {});
+  }
+
+  // path ภายในเว็บนี้เท่านั้น (เหมือน hostFetch) คืน URL หรือ null
+  function localUrl(path) {
+    if (typeof path !== "string" || !/^\/(?!\/)/.test(path) || path.indexOf("\\") !== -1) return null;
+    var url = new URL(path, location.origin);
+    return url.origin === location.origin ? url : null;
+  }
+
+  // โหลดหน้าใหม่ไม่ได้ระหว่างที่งานยังทำอยู่ (งานวิ่งผ่าน WebSocket ของหน้านี้) จึงรอให้งานเสร็จก่อน
+  function planPage(path, rest, phase, run) {
+    var url = localUrl(path);
+    if (!url) return;
+    if (url.pathname + url.search === location.pathname + location.search) {
+      rest.forEach(function (s) { queueStep(s, phase, run); });     // อยู่หน้านั้นแล้ว ทำต่อได้เลย
+      return;
+    }
+    state.nextPage = { path: url.pathname + url.search + url.hash, rest: rest, phase: phase, run: run };
+    if (!state.busy && !state.confirming) flushPage();
+  }
+
+  function flushPage() {
+    uiQueue = uiQueue.then(function () {             // ให้ขั้นก่อนหน้า (เช่น ไฮไลต์) แสดงจบก่อน
+      var p = state.nextPage;
+      state.nextPage = null;
+      if (!p || p.run !== uiRun || userIsEditing()) return;
+      var ev = new CustomEvent("ai-assistant:navigate", {
+        cancelable: true, detail: { path: p.path, reload: true },
+      });
+      if (!window.dispatchEvent(ev)) return;          // หน้าเว็บเปลี่ยนหน้าเอง
+      save("transcript", body.innerHTML);
+      save("nextSteps", JSON.stringify({ steps: p.rest, phase: p.phase }));
+      location.assign(p.path);
+    }).catch(function () {});
+  }
+
+  // หลังโหลดหน้าใหม่: ทำขั้นที่เหลือต่อ (เช่น ไฮไลต์รายการที่เพิ่งสร้าง)
+  function resumeSteps() {
+    var raw = load("nextSteps");
+    if (!raw) return;
+    save("nextSteps", "");
+    try {
+      var p = JSON.parse(raw);
+      runUi(p.steps, p.phase);
+    } catch (e) {}
+  }
+
+  // ผู้ใช้กำลังพิมพ์อยู่ในหน้าระบบ (ไม่ใช่ในแชต) ห้ามย้ายหน้าทับงานที่ยังไม่บันทึก
+  function userIsEditing() {
+    var a = document.activeElement;
+    if (!a || a === host || a === document.body) return false;
+    return a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  }
+
+  async function goTo(path) {
+    var url = localUrl(path);
+    if (!url) return;
+    if (url.pathname + url.search === location.pathname + location.search) return;
+    if (userIsEditing()) return;
+    clearSpot();
+    var ev = new CustomEvent("ai-assistant:navigate", {
+      cancelable: true, detail: { path: url.pathname + url.search + url.hash },
+    });
+    if (window.dispatchEvent(ev)) {
+      // SPA ส่วนใหญ่ (history / react-router) ฟัง popstate: เปลี่ยน URL แล้วแจ้งให้ router อ่านใหม่ โดยไม่โหลดหน้า
+      // (โหลดหน้าใหม่ไม่ได้ เพราะงานของผู้ช่วยยังทำอยู่ผ่าน WebSocket ของหน้านี้)
+      var cur = history.state && typeof history.state === "object" ? history.state : {};
+      var st = { usr: null, key: Math.random().toString(36).slice(2, 10),
+                 idx: (typeof cur.idx === "number" ? cur.idx : 0) + 1 };
+      history.pushState(st, "", url.toString());
+      window.dispatchEvent(new PopStateEvent("popstate", { state: st }));
+    }
+    await sleep(400);
+  }
+
+  function findEl(selector, wait) {
+    return new Promise(function (resolve) {
+      var t0 = Date.now();
+      (function poll() {
+        var el = null;
+        try { el = document.querySelector(selector); } catch (e) { resolve(null); return; }
+        if (el && el.getClientRects().length) { resolve(el); return; }
+        if (Date.now() - t0 >= wait) { resolve(null); return; }
+        setTimeout(poll, 150);
+      })();
+    });
+  }
+
+  function clearSpot() {
+    if (!spot) return;
+    cancelAnimationFrame(spot.raf);
+    clearTimeout(spot.timer);
+    document.removeEventListener("pointerdown", clearSpot, true);
+    spot.nodes.forEach(function (n) { n.remove(); });
+    spot = null;
+  }
+
+  async function spotlight(s, phase, run) {
+    var wait = typeof s.wait === "number" ? Math.max(0, Math.min(s.wait, 15000)) : 5000;
+    var el = await findEl(String(s.selector), wait);
+    if (!el || run !== uiRun) return;   // ไม่อยู่บนหน้าจอ (เช่น ถูกลบไปแล้ว) หรือผู้ใช้ยกเลิกระหว่างรอ
+    clearSpot();
+    el.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center", inline: "center" });
+
+    var tone = s.tone === "danger" ? " danger" : "";
+    var ring = document.createElement("div"); ring.className = "spot" + tone;
+    var tip = document.createElement("div"); tip.className = "spot-tip" + tone;
+    tip.textContent = s.text || ""; tip.hidden = !s.text;
+    var cursor = document.createElement("div"); cursor.className = "spot-cursor"; cursor.innerHTML = CURSOR_SVG;
+    root.appendChild(ring); root.appendChild(tip); root.appendChild(cursor);
+
+    var f = $("fab").getBoundingClientRect();
+    var from = f.width ? { x: f.left + f.width / 2, y: f.top + f.height / 2 }
+                       : { x: innerWidth - 40, y: innerHeight - 40 };
+    var t0 = performance.now(), FLY = reduceMotion ? 0 : 900, tapped = false;
+    var me = spot = { nodes: [ring, tip, cursor], raf: 0, timer: 0 };
+
+    // ตามองค์ประกอบทุกเฟรม (หน้ายังเลื่อนอยู่ / layout ขยับ) เคอร์เซอร์บินจากปุ่มแชตไปที่เป้าหมาย
+    function frame(now) {
+      if (spot !== me) return;
+      if (!el.isConnected) { clearSpot(); return; }
+      var r = el.getBoundingClientRect(), pad = 6;
+      ring.style.left = (r.left - pad) + "px"; ring.style.top = (r.top - pad) + "px";
+      ring.style.width = (r.width + pad * 2) + "px"; ring.style.height = (r.height + pad * 2) + "px";
+      if (s.text) {
+        var tw = tip.offsetWidth, th = tip.offsetHeight;
+        var below = r.bottom + pad + 8 + th < innerHeight;
+        tip.style.left = Math.max(8, Math.min(r.left, innerWidth - tw - 8)) + "px";
+        tip.style.top = (below ? r.bottom + pad + 8 : Math.max(8, r.top - pad - 8 - th)) + "px";
+      }
+      var to = { x: r.left + Math.min(r.width / 2, 48), y: r.top + Math.min(r.height / 2, 24) };
+      var p = FLY ? Math.min(1, (now - t0) / FLY) : 1;
+      var e = 1 - Math.pow(1 - p, 3);
+      cursor.style.transform = "translate(" + (from.x + (to.x - from.x) * e - 5) + "px," +
+                                              (from.y + (to.y - from.y) * e - 3) + "px)";
+      if (p >= 1 && !tapped) { tapped = true; ring.classList.add("tap"); }
+      me.raf = requestAnimationFrame(frame);
+    }
+    me.raf = requestAnimationFrame(frame);
+    // หายเองหลังผ่านไปสักพัก หรือเมื่อผู้ใช้คลิกที่ใดก็ได้ (ตอนรอยืนยันค้างไว้นานกว่า ให้ผู้ใช้ดูประกอบ)
+    me.timer = setTimeout(clearSpot, phase === "pending" ? 20000 : 7000);
+    setTimeout(function () { if (spot === me) document.addEventListener("pointerdown", clearSpot, true); }, 0);
+    await sleep(FLY + 300);       // ให้ผู้ใช้เห็นก่อนขั้นต่อไป
   }
 
   // ------------------------------------------------------------- สถานะหน้าจอ
@@ -472,7 +829,21 @@
     $("keyform").hidden = !needKey;
     body.hidden = $("foot").hidden = needKey;
     if (!needKey && logged && !body.childElementCount) {
-      add("sys", "พร้อมช่วยแล้ว ลองพิมพ์ เช่น “สัปดาห์นี้มีสอบอะไรบ้าง”");
+      state.greeting = add("sys", "พร้อมช่วยแล้ว พิมพ์สิ่งที่ต้องการได้เลย");
+      showExample();
+    }
+  }
+
+  // ตัวอย่างคำสั่งมาจาก sub agent (SubAgent.examples) ของระบบที่ฝัง widget ก่อน แล้วค่อยระบบอื่น
+  function showExample() {
+    var g = state.greeting;
+    if (!g || !g.isConnected || body.lastElementChild !== g) return;
+    var list = state.agents.slice().sort(function (a, b) {
+      return (b.name === state.hostAgent) - (a.name === state.hostAgent);
+    });
+    for (var i = 0; i < list.length; i++) {
+      var ex = list[i].examples && list[i].examples[0];
+      if (ex) { g.textContent = "พร้อมช่วยแล้ว ลองพิมพ์ เช่น “" + ex + "”"; return; }
     }
   }
 
@@ -486,8 +857,9 @@
 
   $("foot").addEventListener("submit", function (e) {
     e.preventDefault();
+    if (state.busy) { stopChat(); return; }
     var t = $("input").value.trim();
-    if (!t || state.busy || !state.ready) return;
+    if (!t || !state.ready) return;
     $("input").value = "";
     send(t);
   });
@@ -518,6 +890,7 @@
       if (r.ok) {
         var cfg = await r.json();
         state.hostToken = cfg.token || null;
+        state.hostReq = cfg.request || null;
         state.hostAgent = cfg.host_agent || null;
         if (cfg.title) root.querySelector(".head b").textContent = "ผู้ช่วย AI · " + cfg.title;
       }
@@ -526,6 +899,7 @@
     restoreTranscript();
     show();
     connect();
+    resumeSteps();
     if (state.hostToken && !watching) {   // ตามการล็อกอิน/ออกจากระบบหลัก (SPA ไม่โหลดหน้าใหม่)
       watching = true;
       setInterval(show, 2000);

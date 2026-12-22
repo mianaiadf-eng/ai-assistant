@@ -15,11 +15,11 @@ from app.auth import vault
 from app.core import llm
 from app.core.router import route
 from app.schemas import AgentInfo, ChatResponse, ConfirmResponse
-from app.services import bridge
+from app.services import bridge, pending
 from app.services.turns import owner_of
 from app.subagent import registry
 from app.subagent.base import AgentCtx, SubAgent
-from app.subagent.toolset import SubAgentToolset, execute_confirmed
+from app.subagent.toolset import SYSTEM_NOTE, SubAgentToolset, execute_confirmed
 
 log = logging.getLogger("assistant")
 
@@ -32,6 +32,7 @@ class _Session:
         self.history: list[dict] = []
         self.last_agent: str | None = None
         self.seen_ids: dict[str, set[str]] = {}   # ต่อ sub agent: id ที่เคยอ่านเจอ (กันโมเดลเดา id)
+        self.named: dict[str, dict[str, set[str]]] = {}   # ต่อ sub agent: ชื่อรายการ -> id ของมัน
 
 
 _sessions: dict[str, _Session] = {}
@@ -46,7 +47,7 @@ def agent_info(agent: SubAgent, tenant_id: str, owner: str) -> AgentInfo:
     host = registry.host_agent(tenant_id)
     linked = (not agent.requires_auth) or agent.name == host or vault.get(owner, agent.name) is not None
     return AgentInfo(name=agent.name, title=agent.title, linked=linked,
-                     can_login=agent.login_cfg is not None)
+                     can_login=agent.login_cfg is not None, examples=list(agent.examples))
 
 
 def make_ctx(agent: SubAgent, tenant_id: str, user_token: str, user_msg: str = "") -> AgentCtx | None:
@@ -56,7 +57,7 @@ def make_ctx(agent: SubAgent, tenant_id: str, user_token: str, user_msg: str = "
     if agent.name == registry.host_agent(tenant_id):
         # ระบบที่ฝัง widget: ใช้ token ของหน้าเว็บ และถ้ามี bridge ให้หน้าเว็บเรียก API เอง (cookie httpOnly)
         return AgentCtx(agent=agent, tenant_id=tenant_id, owner=owner, token=user_token,
-                        user_msg=user_msg, via_browser=bridge.current() is not None)
+                        user_msg=user_msg, via_browser=bridge.current() is not None, is_host=True)
     token = vault.get(owner, agent.name) or ""
     if agent.requires_auth and not token:
         return None
@@ -88,16 +89,20 @@ async def chat(tenant_id: str, user_token: str, message: str,
             reply=f"งานนี้ต้องใช้ระบบ “{agent.title}” ซึ่งคุณยังไม่ได้ผูกบัญชีกับผู้ช่วย กรุณา{how} แล้วสั่งใหม่อีกครั้ง")
 
     seen = sess.seen_ids.setdefault(agent.name, set())
+    named = sess.named.setdefault(agent.name, {})
     if len(seen) > MAX_SEEN_IDS:
         seen.clear()
-    toolset = SubAgentToolset(agent, seen)
+        named.clear()
+    toolset = SubAgentToolset(agent, seen, named)
 
     reply = await llm.run_tools(sess.history, message, toolset, ctx)
     if not reply:
         reply = ("กรุณากดยืนยันในหน้าจอเพื่อดำเนินการต่อ" if ctx.pending
                  else "ขออภัย ตอนนี้ยังตอบไม่ได้ ลองถามใหม่อีกครั้งนะคะ")
     # กันโมเดลพูดว่า "กดยืนยัน" ทั้งที่ไม่มีงานรอยืนยันจริง
-    if ctx.pending is None and toolset.confirm_word in reply:
+    # บันทึกของระบบเขียนได้โดยระบบเท่านั้น (โมเดลเลียนแบบจากประวัติแชตได้)
+    reply = SYSTEM_NOTE.sub("", reply).strip() or reply
+    if ctx.pending is None and toolset.claims_confirm(reply):
         reply = toolset.no_pending_reply
     # กันโมเดลอ้างว่าทำงานเขียน/ลบสำเร็จ ทั้งที่ยังไม่ได้ทำ (แก้ตัวแล้วยังผิด)
     elif toolset.check_reply(reply, ctx, message):
@@ -105,9 +110,25 @@ async def chat(tenant_id: str, user_token: str, message: str,
 
     sess.history = (sess.history + [{"role": "user", "content": message},
                                     {"role": "assistant", "content": reply}])[-MAX_HISTORY:]
+    if ctx.pending is not None:
+        pending.tag(ctx.pending.id, key)
     sess.last_agent = agent.name
     return ChatResponse(session_id=session_id, reply=reply, agent=agent.name,
-                        agent_title=agent.title, pending_action=ctx.pending)
+                        agent_title=agent.title, pending_action=ctx.pending, actions=ctx.actions)
+
+
+def _note(rec, text: str) -> None:
+    """บันทึกผลของงานรอยืนยันลงบทสนทนาเดิม ข้อความถัดไปโมเดลจึงรู้ว่าข้อมูลในระบบเปลี่ยนแล้ว
+    (การยืนยัน/ยกเลิกเกิดนอกแชต ถ้าไม่บันทึก โมเดลจะเห็นแค่ "กรุณากดยืนยัน" แล้วเข้าใจว่ายังไม่ได้ทำ)"""
+    sess = _sessions.get(rec.session) if rec.session else None
+    if sess is None:
+        return
+    note = f"(บันทึกจากระบบ: {text})"
+    if sess.history and sess.history[-1]["role"] == "assistant":
+        last = sess.history[-1]
+        sess.history[-1] = {"role": "assistant", "content": f"{last['content']}\n\n{note}"}
+    else:
+        sess.history.append({"role": "assistant", "content": note})
 
 
 async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
@@ -115,11 +136,27 @@ async def confirm(rec, tenant_id: str, user_token: str) -> ConfirmResponse:
     agent = registry.get_agent(rec.agent)
     ctx = make_ctx(agent, tenant_id, user_token)
     if ctx is None:
+        _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ทำไม่ได้เพราะบัญชี {agent.title} หมดอายุ ยังไม่มีการเปลี่ยนแปลง")
         raise PermissionError(f"บัญชี {agent.title} หมดอายุหรือถูกยกเลิกการผูก กรุณาผูกบัญชีใหม่")
-    message = await execute_confirmed(agent, rec, ctx)
+    try:
+        message = await execute_confirmed(agent, rec, ctx)
+    except Exception as e:
+        _note(rec, f"ผู้ใช้กดยืนยัน “{rec.summary}” แต่ระบบทำไม่สำเร็จ: {e}")
+        raise
+    _note(rec, f"ผู้ใช้กดยืนยันแล้ว และ{message} ข้อมูลในระบบเปลี่ยนไปแล้ว "
+               "ข้อมูลที่อ่านไว้ก่อนหน้านี้ในบทสนทนาไม่เป็นปัจจุบัน")
     log.info("CONFIRMED agent=%s tool=%s risk=%s tenant=%s args=%s",
              rec.agent, rec.tool, rec.risk, rec.tenant_id, rec.args)  # ไม่ log token
-    return ConfirmResponse(message=message, agent=agent.name)
+    return ConfirmResponse(message=message, agent=agent.name, actions=ctx.actions)
+
+
+def cancel(action_id: str, tenant_id: str, user_token: str) -> bool:
+    """ผู้ใช้กดยกเลิกงานที่รอยืนยัน: ไม่ทำ และบันทึกลงบทสนทนาว่ายกเลิกแล้ว"""
+    rec = pending.take(action_id, tenant_id, user_token)
+    if rec is None:
+        return False
+    _note(rec, f"ผู้ใช้กดยกเลิก “{rec.summary}” ไม่มีการเปลี่ยนแปลง")
+    return True
 
 
 async def link(tenant_id: str, user_token: str, agent_name: str, username: str, password: str) -> AgentInfo:

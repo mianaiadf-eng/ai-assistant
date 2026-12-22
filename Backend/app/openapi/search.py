@@ -4,9 +4,11 @@
 จึงให้โมเดลค้นด้วยคำสำคัญ แล้วส่งกลับเฉพาะรายการที่เกี่ยวข้อง
 
 รุ่นนี้เป็นการค้นแบบคำสำคัญในหน่วยความจำ (ไม่ต้องมีบริการภายนอก)
-- คำภาษาอังกฤษ: แยก camelCase / path / คำในคำอธิบาย และตัด s ท้ายคำ (cards -> card)
+- คำภาษาอังกฤษ: แยก camelCase / path / คำในคำอธิบาย และตัด s ท้ายคำ (tickets -> ticket)
 - คำภาษาไทย (ไม่มีช่องว่าง): เทียบด้วยชิ้นตัวอักษร 3 ตัว (trigram) กับชื่อไทยใน policy.labels
 - คำกริยาพื้นฐานไทยแปลงเป็นอังกฤษ (ลบ -> delete ฯลฯ) ให้ค้นเอกสารภาษาอังกฤษเจอ
+- คำนามเฉพาะของแต่ละระบบ (เช่น ชื่อไทยของสิ่งของในระบบ) มาจาก policy.synonyms ของ sub agent
+  แกนกลางไม่เก็บศัพท์ของระบบใด
 ถ้าต้องการความแม่นยำสูงขึ้น เปลี่ยนเป็น embedding/vector search ได้โดยคงหน้าตา search() ไว้
 """
 import re
@@ -14,18 +16,15 @@ import re
 _WORD = re.compile(r"[a-z0-9]+|[฀-๿]+")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
-# คำไทยที่ใช้บ่อยในการสั่งงาน -> คำที่มักอยู่ในเอกสาร API
-_TH_HINTS = {
+# กริยาไทยที่ใช้บ่อยในการสั่งงาน -> คำที่มักอยู่ในเอกสาร API (เป็นเรื่องภาษา ไม่ผูกกับระบบใด)
+_TH_VERBS = {
     "ลบ": "delete remove", "สร้าง": "create", "เพิ่ม": "create add", "แก้": "update",
     "เปลี่ยน": "update", "ย้าย": "move update", "ดู": "get list", "รายการ": "list get",
     "ค้น": "search get", "ทั้งหมด": "list", "ล้าง": "clear", "สำเนา": "duplicate copy",
-    "ความคิดเห็น": "comment", "คอมเมนต์": "comment", "ป้าย": "label", "งานย่อย": "task",
-    "ลิสต์": "list", "การ์ด": "card", "บอร์ด": "board", "โปรเจกต์": "project", "สมาชิก": "membership",
-    "ไฟล์แนบ": "attachment", "ผู้ใช้": "user", "แจ้งเตือน": "notification",
 }
 
 
-# กริยาที่ขึ้นต้นคำค้น -> คำที่ใช้ในชื่อ action (เช่น "list boards" = getBoards ไม่ใช่ createList)
+# กริยาที่ขึ้นต้นคำค้น -> คำที่ใช้ในชื่อ action (เช่น "list tickets" = getTickets ไม่ใช่ createList)
 _VERB_SYNONYMS = {"list": "get", "show": "get", "find": "get", "read": "get", "view": "get",
                   "remove": "delete", "add": "create", "new": "create", "edit": "update",
                   "change": "update", "rename": "update", "move": "update"}
@@ -45,9 +44,13 @@ def _trigrams(text: str) -> set[str]:
 
 
 class ActionIndex:
-    def __init__(self, actions: dict):
+    def __init__(self, actions: dict, synonyms: dict[str, str] | None = None):
+        """synonyms: คำไทยของระบบนี้ -> คำอังกฤษในเอกสาร API (จาก policy.synonyms)"""
         self.actions = actions
+        self.hints = {**_TH_VERBS, **(synonyms or {})}
         self._docs = []
+        # คำกริยาที่ใช้ขึ้นต้นชื่อ action ในเอกสารนี้ (บางระบบใช้ listX แทน getX)
+        self._verbs = {(_words(a.id) or [""])[0] for a in actions.values()}
         for a in actions.values():
             ident = set(_words(a.id))
             strong = ident | set(_words(" ".join(a.tags))) | set(_words(a.path))
@@ -57,20 +60,21 @@ class ActionIndex:
 
     def search(self, query: str, limit: int = 8) -> list:
         q = query or ""
-        for th, en in _TH_HINTS.items():
+        for th, en in self.hints.items():
             if th in q:
                 q += " " + en
         latin = [w for w in _words(q) if not ("฀" <= w[0] <= "๿")]
         terms = set(latin)
         if latin and latin[0] in _VERB_SYNONYMS:
-            terms.discard(latin[0])
+            if latin[0] not in self._verbs:      # เก็บคำเดิมไว้ถ้าเอกสารนี้ใช้เป็นกริยาจริง (listAccount)
+                terms.discard(latin[0])
             terms.add(_VERB_SYNONYMS[latin[0]])
         thai_q = "".join(w for w in _WORD.findall(query or "") if "฀" <= w[0] <= "๿")
         q_tri = _trigrams(thai_q)
 
         scored = []
         for a, ident, strong, weak, thai in self._docs:
-            # คำที่อยู่ในชื่อ action เองได้คะแนนเพิ่ม (createList ชนะ createCard สำหรับ "create list")
+            # คำที่อยู่ในชื่อ action เองได้คะแนนเพิ่ม (createTag ชนะ createTicket สำหรับ "create tag")
             score = 3 * len(terms & strong) + len(terms & ident) + len(terms & weak)
             if q_tri and thai:
                 score += 4 * len(q_tri & thai) / max(len(thai), 1)

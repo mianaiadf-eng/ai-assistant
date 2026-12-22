@@ -81,9 +81,11 @@ AGENT = SubAgent(
     description="ระบบทะเบียนนักศึกษา: ตารางสอบกลางภาค/ปลายภาคของนักศึกษา และยื่นคำร้องขอสอบซ่อม",
     keywords=["ทะเบียน", "สอบซ่อม", "คำร้อง", "ตารางสอบของฉัน", "สอบกลางภาค", "สอบปลายภาค"],
     login=_login,
+    examples=["สัปดาห์นี้มีสอบอะไรบ้าง", "ขอสอบซ่อมวิชาฟิสิกส์ 1 เพราะป่วย"],
     functions=[
         NativeFunction(
             name="get_exams",
+            label="ดูตารางสอบ",
             description="ดึงตารางสอบของนักศึกษา ระบุช่วงวันที่ได้ ถ้าไม่ระบุจะได้ทั้งหมด",
             input_schema={
                 "type": "object",
@@ -98,6 +100,7 @@ AGENT = SubAgent(
         ),
         NativeFunction(
             name="request_makeup_exam",
+            label="ยื่นคำร้องขอสอบซ่อม",
             description="ยื่นคำร้องขอสอบซ่อม ต้องรู้ชื่อวิชาและเหตุผล ระบบจะให้ผู้ใช้กดยืนยันก่อนยื่นจริง",
             input_schema={
                 "type": "object",

@@ -2,19 +2,21 @@
 
 ผู้ช่วย AI แบบ microservice ที่เสียบเข้ากับระบบเว็บใดก็ได้ ผู้ใช้พิมพ์สั่งงานเป็นภาษาไทยในหน้าระบบเดิม แล้ว AI ทำรายการให้ด้วยสิทธิ์ของผู้ใช้คนนั้น และสั่งงานข้ามไปยังระบบอื่นที่เชื่อมไว้ได้ด้วย
 
-ระบบที่ใช้ทดลองเสียบตอนนี้คือ [Planka](https://github.com/plankanban/planka) (บอร์ดคัมบัง open source)
+ระบบที่ต่อไว้แล้วดูได้ในโฟลเดอร์ `Backend/agents/` (หรือที่ `/health`) แต่ละระบบมี `README.md` ของตัวเอง
 
-- **ระบบรอบข้างไม่ต้องแก้โค้ด** เพิ่มแค่ `<script>` หนึ่งบรรทัดเพื่อฝัง widget
+- **ระบบรอบข้างไม่ต้องแก้โค้ด** nginx กลางแทรก `<script>` ของ widget ให้ (หรือเพิ่ม `<script>` บรรทัดเดียวเองก็ได้)
 - **agent หลัก 1 ตัว + sub agent 1:1 กับแต่ละระบบ** เราเขียน sub agent เองทีละระบบ เพราะแต่ละระบบมีเงื่อนไขต่างกัน
 - **งานที่แก้ไขข้อมูลต้องยืนยันก่อนเสมอ** งานลบต้องยืนยันทุกครั้ง และกฎนี้บังคับด้วยโค้ด โมเดลข้ามไม่ได้
 - **ใช้ Typhoon** (API รูปแบบ OpenAI) เป็น LLM หลัก
+- **แกนกลางเป็นกลาง** `Backend/app/` และเอกสารนี้ไม่มีความรู้เฉพาะระบบใด
+  ทุกอย่างที่เฉพาะระบบ เช่น ศัพท์ หน้าจอ selector วิธีรัน และข้อมูลทดสอบ อยู่ใน `Backend/agents/<ระบบ>/` เท่านั้น
 
 ---
 
 ## สถาปัตยกรรม
 
 ```
- หน้าเว็บระบบ A (เช่น Planka)
+ หน้าเว็บระบบ A
   └─ widget.js ──────── WebSocket hub (/ws) ── แสดงสถานะเรียลไทม์ / ขอให้หน้าเว็บเรียก API ของระบบ A
                                 │
                                 ▼
@@ -44,6 +46,9 @@
    - ระบบอื่น: ใช้ token ที่ผู้ใช้ผูกไว้ ถ้ายังไม่ผูก widget จะแสดงฟอร์มล็อกอินระบบนั้นในแชต
 4. **sub agent วนเรียกเครื่องมือ** ภายใต้กฎความปลอดภัยของแกนกลาง
 5. **ตอบกลับ** พร้อมกล่องยืนยัน (ถ้ามีงานเขียน/ลบ) สถานะระหว่างทางแสดงแบบเรียลไทม์
+   และ**รายการ action** ค้างไว้ในแชต: ทุกครั้งที่ผู้ช่วยแตะระบบจริง ผู้ใช้เห็นว่าทำอะไร กับระบบไหน รายการไหน (ดูหัวข้อ "รายการ action ในแชต")
+6. **พาไปดูบนหน้าจอ** (เฉพาะระบบที่ฝัง widget) ระหว่างที่ AI อ่านข้อมูล ตอนรอยืนยัน และหลังทำเสร็จ
+   หน้าเว็บจะเปลี่ยนไปหน้าที่เกี่ยวข้อง เลื่อนไปหา และไฮไลต์รายการพร้อมเคอร์เซอร์ชี้ (ดูหัวข้อ "พาไปดูบนหน้าจอ")
 
 ### ความสามารถ 3 แบบใน sub agent
 
@@ -61,10 +66,13 @@
 | `write` | `POST` `PUT` `PATCH` / native `risk="write"` | หยุดและแสดงกล่องยืนยันก่อน |
 | `destructive` | `DELETE` หรือกำหนดใน policy | ยืนยันทุกครั้ง ใช้ปุ่มสีแดง |
 | ปิดใช้ | `blocked` / `blocked_tags` | AI มองไม่เห็นและเรียกไม่ได้ |
+| อ่านอย่างเดียว | `readonly_tags` | หมวดนั้นเหลือแค่ `GET` |
 
 ### กฎที่บังคับด้วยโค้ด (โมเดลข้ามไม่ได้ และ sub agent ไม่ต้องเขียนเอง)
 - **ข้อความในกล่องยืนยันสร้างจากโค้ด** แสดงชื่อจริงของรายการที่จะแก้หรือลบ (openapi) หรือข้อความจาก `summarize` (native)
 - **ชื่อไม่ตรงกับที่ผู้ใช้พิมพ์** กล่องยืนยันจะขึ้นคำเตือน ⚠
+- **โมเดลบอกให้กดยืนยัน หรืออ้างว่าทำสำเร็จ ทั้งที่ไม่ได้เรียกเครื่องมือ** ระบบส่งกลับให้โมเดลแก้ตัว (เรียกเครื่องมือจริง)
+  ถ้ายังผิดจะแทนคำตอบด้วยข้อความว่ายังไม่ได้ทำ และบันทึก `(บันทึกจากระบบ: …)` ที่โมเดลเขียนเองจะถูกลบทิ้ง
 - **id ต้องมาจากผลการอ่านข้อมูลก่อน** โมเดลเดา id เองไม่ได้
 - **โมเดลอ้างว่าทำสำเร็จทั้งที่ยังไม่ได้ทำ** ระบบให้แก้ตัวหนึ่งครั้ง ถ้ายังผิดจะตอบตามจริงแทน
 - **ทำงานเขียนได้ทีละรายการ** งานที่รอยืนยันหมดอายุใน 5 นาที ใช้ได้ครั้งเดียว และผู้ใช้อื่นยืนยันแทนไม่ได้
@@ -102,14 +110,47 @@ backend อ่าน `.env`, `tenants.json` และไฟล์ใน `agents/
 ### `.env`
 - **`LLM_API_KEY`:** key ของ Typhoon (ค่าเริ่มต้นชี้ `https://api.opentyphoon.ai/v1` และโมเดล `typhoon-v2.5-30b-a3b-instruct`)
 - **`APP_API_KEY`:** key หลักของผู้ดูแล ห้ามฝังในหน้าเว็บ
-- **`AGENT_<ชื่อ>_BASE_URL`:** เปลี่ยนที่อยู่ระบบของ sub agent ตามที่ติดตั้ง เช่น `AGENT_PLANKA_BASE_URL`
+- **`AGENT_<ชื่อ>_BASE_URL`:** เปลี่ยนที่อยู่ระบบของ sub agent ตามที่ติดตั้ง เช่น `AGENT_HELPDESK_BASE_URL` (ค่าของแต่ละระบบดูใน `agents/<ชื่อ>/README.md`)
 - **`LINK_TTL`:** token ที่ผู้ใช้ผูกไว้หมดอายุหลังไม่ได้ใช้กี่วินาที (ค่าเริ่มต้น 8 ชั่วโมง)
 
 ---
 
 ## ต่อระบบใหม่ (เขียน sub agent)
 
-**1. สร้างโฟลเดอร์ `Backend/agents/<ชื่อ>/`** มี `__init__.py` (ว่าง), `agent.py` และ `skill.md`
+ทุกระบบใช้มาตรฐานเดียวกัน เพื่อให้ต่อระบบเพิ่มได้เรื่อย ๆ โดยแกนกลางไม่ต้องแก้ และเปิดโฟลเดอร์ระบบไหนก็เจอของที่เดิม
+`Backend/tests/test_agent_standard.py` ตรวจมาตรฐานนี้ให้ทุกครั้งที่รัน `pytest` ระบบที่ไม่ผ่านจะทำให้เทสต์แดง
+
+| หลัก | รายละเอียด |
+|---|---|
+| **1 ระบบ = 1 โฟลเดอร์** | ทุกอย่างของระบบอยู่ใน `Backend/agents/<ชื่อ>/` เท่านั้น ทั้งโค้ด ความรู้ วิธีอ่าน session ของหน้าเว็บ วิธีรัน และข้อมูลทดสอบ |
+| **ไม่แตะ repo ของระบบ** | ไม่แก้และไม่ fork โค้ดของระบบรอบข้าง ฝัง widget ด้วย nginx กลาง (`Backend/embed/`) อัปเกรดระบบ = เปลี่ยนเวอร์ชัน image |
+| **แกนกลางเป็นกลาง** | `Backend/app/` ไม่มีชื่อหรือความรู้ของระบบใด ถ้าต้องเพิ่มความสามารถให้แกนกลาง ต้องเป็นของทั่วไปที่ระบบอื่นใช้ได้ (เช่น hook) |
+| **แยกความรู้ของระบบออกจากค่าที่ติดตั้ง** | วิธีทำงานกับระบบ (รวม `widget=`) อยู่ใน `agent.py` ส่วนค่าที่ต่างกันตามที่ติดตั้ง (key, origin, URL) อยู่ใน `tenants.json` / `.env` |
+| **ชื่อเดียวกันทุกที่** | โฟลเดอร์ `agents/<ชื่อ>/` = `AGENT.name` = client `<ชื่อ>-web` = compose `<ชื่อ>-assistant` = `AGENT_<ชื่อ>_BASE_URL` |
+
+### port ของระบบที่ฝัง widget (ห้ามซ้ำ ระบบใหม่ใช้เลขถัดไป)
+
+| port | ระบบ | ที่มา |
+|---|---|---|
+| 8000 | backend ผู้ช่วย | `uvicorn` |
+| 8090 | Firefly III | `agents/firefly/embed/` |
+| 8091 | Planka | `agents/planka/embed/` |
+
+**1. คัดลอก `Backend/agents/_template/` เป็น `Backend/agents/<ชื่อ>/`** แล้วแก้ทุกจุดที่มี `<...>`
+(loader ข้ามโฟลเดอร์ที่ขึ้นต้นด้วย `_` ต้นแบบจึงไม่ถูกโหลด) ทุกอย่างของระบบนี้อยู่ในโฟลเดอร์นี้ที่เดียว
+
+| ไฟล์ | บังคับ | หน้าที่ |
+|---|---|---|
+| `__init__.py` | ✓ | ไฟล์ว่าง |
+| `agent.py` | ✓ | `AGENT = SubAgent(...)` |
+| `README.md` | ✓ | เอกสารของระบบนี้: หน้าจอ (path, selector, action → สิ่งที่ผู้ใช้เห็น), ค่าใน `.env`, client ใน `tenants.json`, วิธีฝัง widget, วิธีรันและข้อมูลทดสอบ, สิ่งที่ spec ไม่ได้บอก |
+| `skill.md` | | ความรู้ที่ส่งให้โมเดล |
+| `openapi.json` | | เอกสาร API |
+| `ui.py` | | พาผู้ใช้ไปดูบนหน้าจอ (เฉพาะระบบที่ฝัง widget) |
+| `rules.py` | | hook `adapt` / `present` / `check` / `summarize`: กฎของระบบที่ไม่ควรให้โมเดลคิดเอง |
+| `embed/` | ✓ ถ้าฝัง widget | `docker-compose.yml` + `.env.example`: ระบบเวอร์ชันที่ทดสอบแล้ว + nginx กลาง (ดูข้อ 4) |
+| `seed.py` | | สร้างข้อมูลทดสอบในระบบจาก `embed/` |
+| `tests/` | | เทสต์เฉพาะระบบ (`pytest` รันให้พร้อมเทสต์แกนกลาง) |
 
 ```python
 # agents/helpdesk/agent.py
@@ -126,6 +167,7 @@ AGENT = SubAgent(
     keywords=["ตั๋ว", "แจ้งปัญหา", "helpdesk"],             # ตรงคำ = ไม่ต้องเรียก LLM เพื่อเลือกระบบ
     base_url="https://helpdesk.example.com",
     auth={"type": "bearer"},                          # หรือ {"type": "header", "name": "X-Api-Key"}
+    widget={"token": {"from": "cookie", "name": "accessToken"}},   # ฝัง widget ในระบบนี้: อ่าน session จากไหน
     login={"path": "/api/login",                      # ใช้ตอนผู้ใช้ผูกบัญชี (หรือส่งเป็นฟังก์ชัน async)
            "body": {"username": "{username}", "password": "{password}"},
            "token_field": "token"},
@@ -141,55 +183,153 @@ AGENT = SubAgent(
             "blocked": ["deleteEverything"],
             "risk": {"closeTicket": "destructive"},
             "labels": {"createTicket": "แจ้งปัญหา"},
+            "synonyms": {"ตั๋ว": "ticket", "ผู้รับผิดชอบ": "assignee"},
             "defaults": {"createTicket": {"channel": "web"}},
         },
     ),
+    examples=["ตั๋วของฉันที่ยังไม่ปิดมีอะไรบ้าง"],      # widget แสดงเป็นตัวอย่างให้ผู้ใช้ลองพิมพ์
 )
 ```
 
 | ค่า | ความหมาย |
 |---|---|
-| `functions` | native function: `run(ctx, args)` คืนข้อความหรือข้อมูล ถ้า `risk="write"`/`"destructive"` จะถูกเรียกหลังผู้ใช้กดยืนยันเท่านั้น และควรมี `summarize(args)` สำหรับกล่องยืนยัน |
+| `functions` | native function: `run(ctx, args)` คืนข้อความหรือข้อมูล ถ้า `risk="write"`/`"destructive"` จะถูกเรียกหลังผู้ใช้กดยืนยันเท่านั้น และควรมี `summarize(args)` สำหรับกล่องยืนยัน กับ `label` (ชื่อสั้นที่แสดงในรายการ action) |
 | `ctx.http(...)` | เรียก API ของระบบนี้ ถ้าเป็นระบบที่ฝัง widget จะเรียกผ่านหน้าเว็บของผู้ใช้ ถ้าไม่ใช่จะเรียกจากเซิร์ฟเวอร์ด้วย token จาก auth กลาง |
 | `policy.blocked_tags` / `blocked` | ซ่อน action ทั้งหมวด หรือทีละตัว |
+| `policy.readonly_tags` | หมวดที่ AI อ่านได้อย่างเดียว (ซ่อน POST/PUT/PATCH/DELETE ของหมวดนั้น) |
 | `policy.risk` | ปรับระดับความเสี่ยงราย action |
 | `policy.labels` | ชื่อไทยที่แสดงในกล่องยืนยัน และช่วยให้ค้นด้วยภาษาไทยเจอ |
+| `policy.synonyms` | คำไทยที่ผู้ใช้เรียกสิ่งของในระบบนี้ → คำในเอกสาร API ให้ค้น action ด้วยภาษาไทยเจอ (แกนกลางรู้แค่กริยาไทยทั่วไป เช่น ลบ สร้าง แก้) |
 | `policy.defaults` | ค่าที่ส่งให้เองเมื่อ spec บอกไม่ครบ (ไม่แสดงในกล่องยืนยัน) |
+| `examples` | ตัวอย่างคำสั่ง widget แสดงในข้อความต้อนรับ |
+| `widget` | เมื่อฝัง widget ในหน้าเว็บของระบบนี้: widget อ่านตัวตนผู้ใช้จากไหน และเรียก API ของระบบอย่างไร (ดูข้อ 3) ไม่ฝัง = ไม่ต้องใส่ |
 | `search_threshold` | จำนวน action ที่เกินแล้วจะเปลี่ยนเป็นโหมดค้นหา |
+| `present` | `present(action, args, data)` ปรับผลการอ่านก่อนส่งให้โมเดล เช่น จัดข้อมูลที่ผูกกันด้วย id ยาว ๆ ให้อยู่ในรูปที่อ่านตรง ๆ ได้ (การตรวจ id ยังใช้ผลดิบ) |
+| `check` | `async check(action, args, ctx)` ตรวจเงื่อนไขของระบบด้วยโค้ดก่อนขึ้นกล่องยืนยัน คืนเหตุผลถ้ายังทำไม่ได้ (โมเดลได้ข้อความนี้แทนกล่องยืนยัน) หรือ `None` |
+| `adapt` | `adapt(action, args, data)` แปลงผล API ดิบให้อยู่ในรูปที่แกนกลางเข้าใจ ใช้กับทุกส่วน (ตรวจ id, ชื่อในกล่องยืนยัน, `ui`, `present`) เช่น ใส่ `name` ให้สิ่งที่ระบบไม่มีช่องชื่อ |
+| `summarize` | `async summarize(action, args, ctx)` รายละเอียดในกล่องยืนยันของ openapi action เป็นประโยค แทนการแสดงพารามิเตอร์ดิบ อ่านชื่อจริงจากระบบผ่าน `ctx.http` ได้ คืน `None` = ใช้แบบเดิม |
+
+ผลแบบ JSON:API (`{"data": {"id", "type", "attributes"}}`) แกนกลางแปลงเป็น `{"item": {...}}` / `{"items": [...]}` ให้เองก่อนถึง `adapt`
+
+**ไม่บังคับ: พาผู้ใช้ไปดูบนหน้าจอ** ใส่ `ui=ui` ใน `SubAgent(...)` (ดูหัวข้อ "พาไปดูบนหน้าจอ")
 
 **2. เขียน `skill.md`** อธิบายโครงสร้างข้อมูล และควรเริ่มอ่านจาก action ไหน ช่วยลดอาการโมเดลยอมแพ้
 
-**3. เปิดให้ client ใช้** ใน `Backend/tenants.json` (ไฟล์นี้เก็บเฉพาะ "ระบบที่ฝัง widget")
+**3. บอกวิธีอ่าน session ของหน้าเว็บ (`widget=` ใน `agent.py`)** เฉพาะระบบที่ฝัง widget
+แต่ละระบบเก็บ session ต่างกัน และเป็นความรู้ของระบบ (ทุกที่ที่ติดตั้งระบบนี้ใช้ค่าเดียวกัน) จึงอยู่ใน `agent.py` ไม่ต้องแก้ `widget.js`
+(เซิร์ฟเวอร์ตรวจค่าตอนเปิด ถ้าตั้งผิดจะเปิดไม่ขึ้นและบอกว่าผิดที่ไหน)
+
+| ช่อง | ค่าที่ใช้ได้ |
+|---|---|
+| `token` | ที่อยู่ของ token/ตัวตนผู้ใช้ในหน้าเว็บ `{"from", "name", "field"?}` ถ้าไม่ตั้ง widget จะสร้างรหัสผู้ใช้ชั่วคราวเอง แล้วให้ผูกบัญชีทีละระบบ |
+| `token.from` | `cookie` · `localStorage` · `sessionStorage` · `meta` (`<meta name=...>`) · `global` (ตัวแปรใน `window` เช่น `App.user.token`) |
+| `token.field` | ถ้าค่าที่เก็บเป็น JSON ให้ระบุช่อง เช่น `user.token` |
+| `request.auth` | `"bearer"` (ค่าเริ่มต้นเมื่อมี token) · `"none"` (ใช้ cookie ของหน้าเว็บอย่างเดียว) · `{"header": "X-Auth-Token", "prefix": ""}` |
+| `request.csrf` | `{"from": "cookie" หรือ "meta", "name": "...", "header": "..."}` อ่านใหม่ทุกครั้งที่เรียก |
+| `request.headers` | header คงที่เพิ่มเติม เช่น `{"X-Requested-With": "XMLHttpRequest"}` (ตั้ง `Cookie` `Origin` `Content-Type` ฯลฯ ไม่ได้) |
+
+```python
+widget={"token": {"from": "cookie", "name": "accessToken"}}                      # token ใน cookie ส่งเป็น Bearer (Planka)
+widget={"token": {"from": "meta", "name": "csrf-token"},                         # session cookie แบบ httpOnly + CSRF (Firefly)
+        "request": {"auth": "none",
+                    "csrf": {"from": "meta", "name": "csrf-token", "header": "X-CSRF-TOKEN"},
+                    "headers": {"X-Requested-With": "XMLHttpRequest"}}}
+widget={"token": {"from": "localStorage", "name": "auth", "field": "user.token"},  # token เป็น JSON ใน localStorage
+        "request": {"auth": {"header": "X-Auth-Token"}}}
+```
+แบบที่สองใช้ค่าที่อ่านได้และเปลี่ยนตามการล็อกอิน (CSRF) เป็นตัวตนผู้ใช้ เพราะ session จริงเป็น cookie ที่ JavaScript อ่านไม่ได้
+
+**4. ฝัง widget ด้วย nginx กลาง (`embed/`)** ไม่แก้โค้ดของระบบ
+`Backend/embed/inject.conf.template` คือ nginx ตัวเดียวที่ทุกระบบใช้ร่วมกัน (รายละเอียดใน `Backend/embed/README.md`)
+ส่งต่อทุก request ให้ระบบ (รวม WebSocket) แทรก `<script src=".../widget.js">` ก่อน `</body>` และปรับ CSP ให้ widget ทำงานได้โดยไม่ปิด CSP
+
+`agents/<ชื่อ>/embed/docker-compose.yml` (ต้นแบบใน `agents/_template/embed/`):
+- `name: <ชื่อ>-assistant`
+- image ของระบบระบุเวอร์ชันที่ทดสอบแล้ว ห้ามใช้ `latest` (selector ใน `ui.py` และ `openapi.json` ผูกกับเวอร์ชัน)
+- service `proxy` mount `../../../embed/inject.conf.template` และตั้ง `UPSTREAM` เป็นที่อยู่ของระบบในเครือข่าย docker
+- `ASSISTANT_URL` / `ASSISTANT_WS` / `ASSISTANT_TENANT` / `ASSISTANT_KEY` มาจาก `embed/.env`
+- port ไม่ซ้ำกับระบบอื่น (ดูตาราง port ด้านบน แล้วเพิ่มระบบใหม่ลงตาราง)
+- ห้ามมี nginx ของตัวเอง ถ้า nginx กลางยังไม่รองรับระบบนี้ (เช่น CSP แบบอื่น) ให้แก้ nginx กลางให้รองรับแบบทั่วไป
+
+ที่ติดตั้งจริงที่มี reverse proxy อยู่แล้ว ใช้ไฟล์ nginx กลางนี้ได้เลย โดยตั้ง `UPSTREAM` ชี้ไปที่ระบบเดิม
+ถ้าระบบยอมให้แก้หน้าเว็บเอง จะใส่สคริปต์ตรง ๆ ก็ได้ (แต่ตัวที่ใช้ทดสอบในเครื่องต้องใช้ nginx กลาง):
+```html
+<script src="https://assistant.example/widget.js" data-tenant="helpdesk-web" data-key="pk_ค่าสุ่ม" defer></script>
+```
+
+**5. เปิดให้ client ใช้** ใน `Backend/tenants.json` (เก็บเฉพาะค่าที่ต่างกันตามที่ติดตั้ง ไฟล์นี้ไม่ commit ต้นแบบคือ `tenants.example.json`)
 
 ```json
 "helpdesk-web": {
   "title": "ระบบแจ้งปัญหา",
   "public_key": "pk_ค่าสุ่ม",
   "allowed_origins": ["https://helpdesk.example.com"],
-  "widget": {"token": {"from": "cookie", "name": "accessToken"}},
   "host_agent": "helpdesk",
-  "agents": ["helpdesk", "planka"]
+  "agents": ["helpdesk", "crm"]
 }
 ```
 
 | ช่อง | ความหมาย |
 |---|---|
-| `public_key` | key ที่ฝังใน widget ได้ ใช้ได้เฉพาะ client นี้ และเฉพาะ request จาก `allowed_origins` |
-| `widget.token` | ที่อยู่ของ token ผู้ใช้ในหน้าเว็บ ถ้าไม่ตั้ง widget จะสร้างรหัสผู้ใช้ชั่วคราวเอง แล้วให้ผูกบัญชีทีละระบบ |
-| `host_agent` | sub agent ของระบบที่ฝัง widget (ใช้ session ของหน้าเว็บ ไม่ต้องผูกบัญชี) |
+| client id | `<ชื่อ>-web` สำหรับระบบที่ฝัง widget (ใช้เป็น `ASSISTANT_TENANT` ใน `embed/.env`) |
+| `public_key` | key ที่ฝังใน widget ได้ ใช้ได้เฉพาะ client นี้ และเฉพาะ request จาก `allowed_origins` (ค่าเดียวกับ `ASSISTANT_KEY`) |
+| `host_agent` | sub agent ของระบบที่ฝัง widget (ใช้ session ของหน้าเว็บตาม `widget=` ของ agent นั้น ไม่ต้องผูกบัญชี) |
 | `agents` | sub agent ที่ผู้ใช้ของ client นี้สั่งงานได้ (ไม่ใส่ = ทุกตัว) |
+| `widget` | ไม่ต้องใส่ ใส่เฉพาะเมื่อที่ติดตั้งนี้เก็บ session ต่างจากปกติ (ทับค่า `widget=` ของ `host_agent`) |
 
-**4. ฝัง widget ในหน้าเว็บ**
+เซิร์ฟเวอร์ตรวจตอนเปิด: `host_agent` / `agents` ต้องเป็น sub agent ที่โหลดได้จริง ถ้าพิมพ์ผิดจะเปิดไม่ขึ้นและบอกว่าผิดที่ client ไหน
 
-```html
-<script src="https://assistant.example/widget.js" data-tenant="helpdesk-web" data-key="pk_ค่าสุ่ม" defer></script>
+**6. รัน `python -m pytest -q`** ให้ผ่านทั้งเทสต์มาตรฐาน (`tests/test_agent_standard.py`) และเทสต์ของระบบ แล้วเขียน `README.md` ของระบบให้ครบตามต้นแบบ
+
+### รายการ action ในแชต
+
+แกนกลางบันทึกเองทุกครั้งที่ sub agent แตะระบบจริง sub agent ไม่ต้องเขียนอะไรเพิ่ม (การค้นหรือดูรายละเอียด action ไม่นับ)
+widget แสดงเป็นบรรทัดค้างไว้ใต้ข้อความของผู้ใช้ และในกล่องยืนยันหลังกดยืนยัน
+
+| ช่อง (`ActionStep`) | ความหมาย |
+|---|---|
+| `phase` | `read` อ่านแล้ว · `pending` รอยืนยัน · `done` ทำแล้ว · `failed` ระบบปฏิเสธ/เรียกไม่สำเร็จ (`detail` บอกเหตุผล) |
+| `agent_title` · `label` | ระบบไหน ทำอะไร (`label` มาจาก `policy.labels` / summary ใน spec / `NativeFunction.label`) |
+| `target` | รายการที่เกี่ยวข้อง: ชื่อจากผลของ API (`name` `title` ...) หรือ "N รายการ" |
+| `request` | endpoint ที่เรียก เช่น `DELETE /api/tickets/1` (เฉพาะ openapi) |
+| `ui` | ขั้นตอนบนหน้าจอจาก hook `ui` ของ sub agent (เฉพาะระบบที่ฝัง widget) widget แสดงปุ่ม "ดูบนหน้าจอ" ให้ชี้ตำแหน่งซ้ำ |
+
+ระหว่างทำงานส่งทีละขั้นด้วยข้อความ `action` และคำตอบสุดท้ายมีรายการครบใน `actions` ของ `/chat` และ `/confirm`
+
+### พาไปดูบนหน้าจอ (`ui`)
+
+sub agent ของระบบที่ฝัง widget บอกได้ว่าหลังทำ action หนึ่ง ควรพาผู้ใช้ไปดูตรงไหน โดยเขียนฟังก์ชัน
+`ui(action, args, result, phase)` ที่คืนรายการขั้นตอน แกนกลางเรียกฟังก์ชันนี้ใน 3 จังหวะ
+
+| phase | เมื่อไร | ควรทำอะไร |
+|---|---|---|
+| `read` | หลัง AI อ่านข้อมูลสำเร็จ | เดินตาม AI เช่น เปิดหน้ารายการที่ AI กำลังดู |
+| `pending` | ตอนแสดงกล่องยืนยัน | ไฮไลต์สิ่งที่จะถูกแก้/ลบ (งานลบได้กรอบสีแดงเอง) ไม่ควรเปลี่ยนหน้า |
+| `done` | หลังผู้ใช้ยืนยันและทำเสร็จ | เปิดหน้าที่เห็นผล แล้วไฮไลต์รายการใหม่ (`result` คือผลจาก API) |
+
+```python
+from app.subagent.base import highlight, navigate
+
+def ui(action, args, result, phase):
+    if action == "createTicket" and phase == "done":
+        tid = result["item"]["id"]
+        return [navigate(f"/tickets/{tid}"), highlight(f'[data-ticket-id="{tid}"]', "ตั๋วใหม่อยู่ตรงนี้")]
+    return []
 ```
 
-### sub agent ที่มีอยู่
-| ชื่อ | ระบบ | ใช้ความสามารถ |
-|---|---|---|
-| `planka` | [Planka](https://github.com/plankanban/planka) บอร์ดคัมบัง (ระบบหลักที่ใช้ทดลอง) | openapi (69 action, โหมดค้นหา) + skill.md |
-| `exams_demo` | ระบบจำลองในหน่วยความจำ (ไม่ใช่ระบบจริง) | ตัวอย่าง native function + ล็อกอินจำลอง ใช้ทดสอบ router และ auth กลางคู่กับ Planka |
+| step | ความหมาย |
+|---|---|
+| `navigate(path)` | เปลี่ยนหน้าแบบ SPA (`pushState` + `popstate` ไม่โหลดหน้าใหม่) รับเฉพาะ path ในเว็บเดียวกัน ถ้าผู้ใช้กำลังพิมพ์อยู่ในหน้าระบบจะไม่ย้ายหน้า |
+| `navigate(path, reload=True)` | สำหรับเว็บที่ไม่ใช่ SPA: widget รอให้งานที่กำลังทำเสร็จ เก็บแชตไว้ แล้วโหลดหน้าใหม่ step ที่ตามหลังจะทำต่อบนหน้าใหม่ (ถ้าอยู่หน้านั้นแล้วจะไม่โหลดซ้ำ) |
+| `highlight(selector, text, tone=, wait=)` | รอองค์ประกอบโผล่ (ค่าเริ่มต้น 5 วินาที) เลื่อนไปหา วาดกรอบ แสดงคำอธิบาย และเคอร์เซอร์จำลองบินจากปุ่มแชตไปชี้ ถ้าหาไม่เจอจะข้ามเฉย ๆ |
+
+- ใช้ selector ที่ไม่เปลี่ยนตาม build เช่น `data-*` (อย่าใช้ชื่อ class ที่ถูก hash)
+- ระบบอื่นที่ไม่ได้เปิดอยู่ในหน้านี้จะไม่ถูกส่ง `ui` เลย และ hook ที่พังจะไม่ทำให้งานหลักพัง
+- หน้าเว็บที่ใช้ router แบบอื่น ฟัง `ai-assistant:navigate` แล้วเรียก `event.preventDefault()` เพื่อเปลี่ยนหน้าเองได้
+- หลังทำรายการ ถ้ามี `done` step widget จะไม่แสดงปุ่ม "รีเฟรชหน้า" (ถือว่าหน้าจออัปเดตเองแล้ว)
+  ระบบที่ไม่อัปเดตข้อมูลเองแบบเรียลไทม์จึงไม่ควรคืน step ใน `done`
+
+หน้าของระบบ selector ที่ใช้ และตาราง action → สิ่งที่ผู้ใช้เห็น ให้เขียนไว้ใน `agents/<ระบบ>/README.md` หัวข้อ "หน้าจอ (UI)"
 
 ---
 
@@ -203,8 +343,8 @@ AGENT = SubAgent(
 
 | ทิศทาง | ข้อความ |
 |---|---|
-| widget → | `hello {user_token}`, `chat {message, session_id?}`, `confirm`/`cancel {action_id}`, `link {agent, username, password}`, `unlink {agent}`, `call_result {call_id, status, body}` |
-| → widget | `ready {agents}`, `status {text, agent?}`, `call {call_id, method, path, query, body, format}`, `reply`, `confirmed`, `cancelled`, `linked`, `error {status, detail}` |
+| widget → | `hello {user_token}`, `chat {message, session_id?}`, `stop {target}` (หยุดแชตที่กำลังทำ `target` = `req_id` ของ chat), `confirm`/`cancel {action_id}`, `link {agent, username, password}`, `unlink {agent}`, `call_result {call_id, status, body}` |
+| → widget | `ready {agents}`, `status {text, agent?}`, `call {call_id, method, path, query, body, format}`, `ui {agent, phase, steps}`, `action {...ActionStep}`, `reply`, `stopped {stopped}`, `confirmed`, `cancelled`, `linked`, `error {status, detail}` |
 
 ใส่ `req_id` ในข้อความได้ คำตอบจะมี `req_id` เดียวกัน
 
@@ -230,8 +370,11 @@ AGENT = SubAgent(
 ```
 Backend/
   agents/                 sub agent ของแต่ละระบบ (โค้ดเฉพาะระบบอยู่ที่นี่เท่านั้น)
-    planka/               agent.py + skill.md + openapi.json
-    exams_demo/           agent.py + skill.md (native function)
+    _template/            ต้นแบบของระบบใหม่ (ไม่ถูกโหลด)
+    <ระบบ>/               agent.py + README.md (+ skill.md, openapi.json, ui.py, rules.py, seed.py, tests/)
+      embed/              ระบบเวอร์ชันที่ทดสอบแล้ว + nginx กลาง (docker compose)
+  embed/
+    inject.conf.template  nginx กลาง: ฝัง widget ในระบบใดก็ได้โดยไม่แก้โค้ดของระบบ (ทุกระบบใช้ไฟล์นี้)
   app/
     main.py               endpoint HTTP + WebSocket
     security.py           ตรวจ key / origin ต่อ client
@@ -254,8 +397,9 @@ Backend/
       bridge.py           ช่องทางกลับไปหาหน้าเว็บ (WebSocket หรือ HTTP turn)
       turns.py            bridge แบบ HTTP
     static/               widget.js, playground.html
-  tests/
-  tenants.json            client ที่ฝัง widget (ไม่ commit ใช้ tenants.example.json เป็นต้นแบบ)
+  tests/                  เทสต์ของแกนกลาง (ใช้ระบบจำลอง ไม่ผูกกับระบบใด)
+    test_agent_standard.py  ตรวจว่าทุก agents/<ระบบ>/ ทำตามมาตรฐาน
+  tenants.json            client ที่ฝัง widget: key, origin, ระบบที่ใช้ได้ (ไม่ commit ใช้ tenants.example.json เป็นต้นแบบ)
 ```
 
 ---
@@ -268,6 +412,7 @@ Backend/
 | 2 | key ต่อ client + จำกัด origin | ✅ บางส่วน (ยังไม่มี rate limit, client ยังเก็บเป็นไฟล์) |
 | 3 | widget ฝังในระบบหลัก ใช้ session ผู้ใช้ เรียก API จากเบราว์เซอร์ | ✅ รุ่นทดลอง |
 | 4 | agent หลัก + sub agent ต่อระบบ, ค้น action, auth กลาง, WebSocket hub | ✅ รุ่นแรก |
+| 4.5 | พาไปดูบนหน้าจอ (navigate + highlight) | ✅ รุ่นแรก ยังไม่มีโหมดสอนให้กดเองทีละขั้น |
 | 5 | หน้าแอดมิน, audit log, ย้ายข้อมูลออกจากหน่วยความจำ | ยังไม่เริ่ม |
 | 6 | SSO / OAuth2 token exchange แทนการผูกบัญชีด้วยรหัสผ่าน | ยังไม่เริ่ม |
 
@@ -280,5 +425,5 @@ Backend/
 - **auth กลางรุ่นแรก:** ผูกบัญชีด้วยการล็อกอินผ่าน widget token ผูกกับ token ของหน้าเว็บที่ฝัง widget
   ถ้าผู้ใช้ล็อกอินระบบหลักใหม่ต้องผูกบัญชีใหม่
 - **agent หลักส่งงานได้ 1 ระบบต่อข้อความ** งานที่ต้องใช้หลายระบบในข้อความเดียวต้องสั่งแยกกัน
-- **service ค้น action เป็นการค้นด้วยคำสำคัญ** ภาษาไทยค้นเจอเมื่อมี `policy.labels` หรือเป็นคำกริยาพื้นฐาน
+- **service ค้น action เป็นการค้นด้วยคำสำคัญ** ภาษาไทยค้นเจอเมื่อมี `policy.labels` / `policy.synonyms` หรือเป็นคำกริยาพื้นฐาน
 - **spec ไม่ตรงกับระบบจริง:** เจอบ่อย แก้ด้วย `policy` ใน `agent.py`

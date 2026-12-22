@@ -1,11 +1,12 @@
 """ทะเบียน sub agent: โหลดทุกโฟลเดอร์ใน agents/ ที่มี agent.py (ต้องประกาศตัวแปร AGENT)
+โฟลเดอร์ที่ขึ้นต้นด้วย _ ไม่ถูกโหลด (เช่น agents/_template/ ต้นแบบของระบบใหม่)
 
   agents/<ชื่อ>/agent.py     AGENT = SubAgent(...)  native function / ค่าตั้ง / ล็อกอิน
   agents/<ชื่อ>/skill.md     ความรู้ของระบบ (ไม่บังคับ)
   agents/<ชื่อ>/openapi.json เอกสาร API (ไม่บังคับ)
 
 ค่าที่ต่างกันตามที่ติดตั้ง ตั้งใน .env ได้โดยไม่ต้องแก้โค้ด agent:
-  AGENT_<ชื่อตัวพิมพ์ใหญ่>_BASE_URL   เช่น AGENT_PLANKA_BASE_URL=https://planka.example.com
+  AGENT_<ชื่อตัวพิมพ์ใหญ่>_BASE_URL   เช่น AGENT_HELPDESK_BASE_URL=https://helpdesk.example.com
 """
 import importlib
 import logging
@@ -36,7 +37,8 @@ def _load_all() -> None:
     _loaded = True
     if not AGENTS_DIR.is_dir():
         return
-    for folder in sorted(p for p in AGENTS_DIR.iterdir() if (p / "agent.py").is_file()):
+    for folder in sorted(p for p in AGENTS_DIR.iterdir()
+                         if (p / "agent.py").is_file() and not p.name.startswith(("_", "."))):
         try:
             module = importlib.import_module(f"agents.{folder.name}.agent")
         except Exception:

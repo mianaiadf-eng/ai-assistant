@@ -1,0 +1,65 @@
+# Planka สำหรับพัฒนาและทดสอบ + ฝัง widget ผู้ช่วยโดยไม่แก้โค้ด Planka
+#
+#   copy .env.example .env   แล้วตั้ง SECRET_KEY / DB_PASSWORD / ASSISTANT_KEY
+#   docker compose up -d
+#   เปิด http://localhost:8091  (ผ่าน nginx ที่แทรก widget ให้) บัญชี demo / demo
+#
+# ข้อมูลอยู่ใน volume planka_db / planka_data  (`docker compose down -v` = ลบข้อมูลทั้งหมด)
+name: planka-assistant
+
+services:
+  planka:
+    image: ghcr.io/plankanban/planka:2.3.1
+    environment:
+      BASE_URL: http://localhost:8091
+      DATABASE_URL: postgresql://planka:${DB_PASSWORD:?ตั้ง DB_PASSWORD ใน .env}@postgres/planka
+      SECRET_KEY: ${SECRET_KEY:?ตั้ง SECRET_KEY ใน .env}
+      TRUST_PROXY: "true"
+      DEFAULT_LANGUAGE: ${DEFAULT_LANGUAGE:-en-US}
+      # ผู้ดูแลคนแรก (สร้างตอนเริ่มครั้งแรก) ใช้กับ seed.py และการล็อกอินทดสอบ
+      DEFAULT_ADMIN_EMAIL: ${PLANKA_ADMIN_EMAIL:-demo@demo.demo}
+      DEFAULT_ADMIN_USERNAME: ${PLANKA_ADMIN_USERNAME:-demo}
+      DEFAULT_ADMIN_PASSWORD: ${PLANKA_ADMIN_PASSWORD:-demo}
+      DEFAULT_ADMIN_NAME: ${PLANKA_ADMIN_NAME:-Demo Demo}
+    volumes:
+      - planka_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: planka
+      POSTGRES_USER: planka
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?ตั้ง DB_PASSWORD ใน .env}
+    volumes:
+      - planka_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planka -d planka"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # หน้าเว็บ Planka ผ่าน nginx กลาง (Backend/embed/inject.conf.template): แทรก widget และส่งต่อ socket.io
+  proxy:
+    image: mirror.gcr.io/library/nginx:alpine
+    ports:
+      - "8091:80"
+    volumes:
+      - ../../../embed/inject.conf.template:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      UPSTREAM: http://planka:1337
+      ASSISTANT_URL: ${ASSISTANT_URL:?ตั้ง ASSISTANT_URL ใน .env}
+      ASSISTANT_WS: ${ASSISTANT_WS:?ตั้ง ASSISTANT_WS ใน .env}
+      ASSISTANT_TENANT: ${ASSISTANT_TENANT:?ตั้ง ASSISTANT_TENANT ใน .env}
+      ASSISTANT_KEY: ${ASSISTANT_KEY:?ตั้ง ASSISTANT_KEY ใน .env}
+    depends_on:
+      - planka
+    restart: unless-stopped
+
+volumes:
+  planka_db:
+  planka_data:

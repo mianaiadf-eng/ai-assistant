@@ -1,6 +1,6 @@
 """ตั้งค่าระบบ: โหลด .env และ tenants.json
 
-tenants.json เก็บ "ระบบที่ฝัง widget" (client) เท่านั้น เช่น key, origin, ที่อยู่ token ในหน้าเว็บ
+tenants.json เก็บ "ระบบที่ฝัง widget" (client) เฉพาะค่าที่ต่างกันตามที่ติดตั้ง เช่น key, origin, ระบบที่ใช้ได้
 ความรู้และวิธีทำงานกับแต่ละระบบอยู่ใน sub agent (โฟลเดอร์ agents/<ชื่อ>/)
 """
 import json
