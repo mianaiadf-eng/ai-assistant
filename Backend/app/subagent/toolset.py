@@ -421,15 +421,40 @@ class SubAgentToolset:
     _is_id_param = staticmethod(_is_id_param)
 
     def _unseen_ids(self, action, args: dict) -> list[str]:
-        unseen = []
+        """id ที่โมเดลส่งมาแต่ไม่เคยปรากฏในผลการอ่าน (กฎ R6)
+        ตรวจทั้งพารามิเตอร์ชั้นนอก และช่อง id ที่ซ้อนอยู่ใน body เช่น transactions[].source_id
+        ช่องใน policy.not_ids (ชื่อเหมือน id แต่เป็นข้อความอิสระ) ไม่ตรวจ"""
+        not_ids = self.catalog.not_ids if self.catalog is not None else frozenset()
+        unseen: list[str] = []
         for p in action.params:
             v = args.get(p.name)
-            if v in (None, "") or not _is_id_param(p.name):
+            if v in (None, "") or p.name in not_ids:
                 continue
-            values = v if isinstance(v, list) else str(v).split(",")
-            unseen += [str(x).strip() for x in values
-                       if str(x).strip() and str(x).strip() not in self.seen_ids]
-        return unseen
+            if _is_id_param(p.name) and not isinstance(v, dict):
+                values = v if isinstance(v, list) else str(v).split(",")
+                unseen += [str(x).strip() for x in values
+                           if str(x).strip() and str(x).strip() not in self.seen_ids]
+            elif isinstance(v, (dict, list)):
+                self._unseen_nested(v, not_ids, unseen)
+        return list(dict.fromkeys(unseen))
+
+    def _unseen_nested(self, value, not_ids, out: list[str]) -> None:
+        if isinstance(value, list):
+            for x in value:
+                self._unseen_nested(x, not_ids, out)
+            return
+        if not isinstance(value, dict):
+            return
+        for k, v in value.items():
+            if k in not_ids:
+                continue
+            if _is_id_param(k) and isinstance(v, (str, int)) and not isinstance(v, bool):
+                if str(v).strip() and str(v).strip() not in self.seen_ids:
+                    out.append(str(v).strip())
+            elif _is_id_param(k) and isinstance(v, list) and all(isinstance(x, (str, int)) for x in v):
+                out += [str(x).strip() for x in v if str(x).strip() and str(x).strip() not in self.seen_ids]
+            else:
+                self._unseen_nested(v, not_ids, out)
 
     def _id_hint(self, user_msg: str) -> str:
         """id ที่ถูกต้องของรายการที่ผู้ใช้เอ่ยชื่อ (จากผลการอ่าน) ให้โมเดลแก้ตัวได้เอง"""

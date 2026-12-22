@@ -157,3 +157,252 @@ def test_every_step_passes_core_validation():
         for action in agent.catalog.actions:
             raw = ui(action, {"id": "5"}, item, phase)
             assert agent.ui_steps(action, {"id": "5"}, item, phase) == raw, (action, phase)
+
+
+# ------------------------------------------------------------------ กล่องยืนยันและการตรวจ id (ผ่าน toolset จริง)
+# Firefly จำลอง: บัญชี 1 "บัญชีกสิกร", บัญชี 2 "บัญชีออมทรัพย์", รายการ 4 (ส่วนเดียว, journal 4),
+# รายการ 10 แยกจ่าย 2 ส่วน (journal 21 "ค่าอาหาร", journal 22 "ค่าเดินทาง")
+
+import json as _json
+
+import httpx
+
+from app.services.turns import owner_of
+from app.subagent.base import AgentCtx
+from app.subagent.toolset import SubAgentToolset
+
+
+def _account(acc_id, name):
+    return {"data": {"type": "accounts", "id": acc_id, "attributes": {"name": name, "type": "asset"}}}
+
+
+SPLIT_GROUP = {"data": {"type": "transactions", "id": "10", "attributes": {
+    "group_title": "ซื้อของตลาด", "transactions": [
+        {**SPLIT, "transaction_journal_id": "21", "description": "ค่าอาหาร", "amount": "300.000000000000"},
+        {**SPLIT, "transaction_journal_id": "22", "description": "ค่าเดินทาง", "amount": "80.000000000000"},
+    ]}}}
+SINGLE_GROUP = {"data": TX_LIST["data"][0]}
+FIREFLY = {
+    "/api/v1/accounts/1": _account("1", "บัญชีกสิกร"),
+    "/api/v1/accounts/2": _account("2", "บัญชีออมทรัพย์"),
+    "/api/v1/accounts": {"data": [_account("1", "บัญชีกสิกร")["data"], _account("2", "บัญชีออมทรัพย์")["data"]]},
+    "/api/v1/transactions": {"data": [SPLIT_GROUP["data"], SINGLE_GROUP["data"]]},
+    "/api/v1/transactions/10": SPLIT_GROUP,
+    "/api/v1/transactions/4": SINGLE_GROUP,
+}
+
+
+def firefly(monkeypatch, reqs: list, routes: dict | None = None):
+    """sub agent Firefly จริง (spec + policy + rules) ที่คุยกับ Firefly จำลอง (บันทึกทุก request ใน reqs)"""
+    routes = FIREFLY if routes is None else routes
+    agent = registry.get_agent("firefly")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = _json.loads(request.content) if request.content else None
+        reqs.append((request.method, request.url.path, body))
+        if request.method == "GET" and request.url.path in routes:
+            return httpx.Response(200, json=routes[request.url.path])
+        if request.method == "GET":
+            return httpx.Response(404, json={"message": "Resource not found"})
+        return httpx.Response(200, json={"data": {"type": "transactions", "id": "99", "attributes": {}}})
+
+    monkeypatch.setattr(agent, "transport", httpx.MockTransport(handler))
+    ts = SubAgentToolset(agent)
+    ctx = AgentCtx(agent=agent, tenant_id="t", owner=owner_of("t", "tok"), token="tok")
+    return ts, ctx
+
+
+def call(ts, ctx, action_id, args):
+    return asyncio.run(ts.run("call_action", {"action_id": action_id, "args": args}, ctx))
+
+
+def read_accounts_and_groups(ts, ctx):
+    """อ่านข้อมูลก่อน (แบบที่โมเดลต้องทำ) id ที่ได้จะถือว่าเคยเห็น"""
+    for action_id, args in (("listAccount", {}), ("listTransaction", {}), ("getTransaction", {"id": "10"}),
+                            ("getTransaction", {"id": "4"})):
+        text, err = call(ts, ctx, action_id, args)
+        assert not err, text
+
+
+def writes(reqs):
+    return [(m, p, b) for m, p, b in reqs if m != "GET"]
+
+
+# ---- 1. กล่องยืนยันต้องแสดงชื่อบัญชีตาม id (Firefly ใช้ id ก่อนชื่อเสมอ)
+
+def test_confirm_box_shows_the_account_of_the_id_not_the_model_name(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "storeTransaction", {"transactions": [{
+        "type": "withdrawal", "date": "2026-12-22", "amount": "50", "description": "ข้าวมันไก่",
+        "source_id": "2", "source_name": "บัญชีกสิกร", "destination_name": "ร้านป้า"}]})
+    assert not err, text
+    summary = ctx.pending.summary
+    assert "บัญชีออมทรัพย์" in summary                      # บัญชีที่ Firefly จะตัดเงินจริง
+    assert "จาก บัญชีกสิกร" not in summary                  # ไม่แสดงชื่อจากโมเดลเหมือนเป็นชื่อที่ถูก
+    assert "⚠" in summary and "“บัญชีกสิกร”" in summary     # แต่บอกว่าชื่อที่ส่งมาไม่ตรง
+    assert writes(reqs) == []                               # ยังไม่ได้บันทึกจริง
+
+
+def test_confirm_box_checks_destination_side_too():
+    ctx = FakeCtx()      # บัญชี 1 = บัญชีกสิกร, บัญชีอื่นอ่านไม่ได้
+    text = summarize("storeTransaction", {"transactions": [{
+        "type": "transfer", "amount": "10", "source_name": "บัญชีกสิกร",
+        "destination_id": "1", "destination_name": "บัญชีออมทรัพย์"}]}, ctx)
+    assert text.startswith("โอน 10 จาก บัญชีกสิกร → บัญชีกสิกร (⚠")
+    assert "“บัญชีออมทรัพย์”" in text and ("GET", "/api/v1/accounts/1") in ctx.calls
+
+
+def test_unreadable_account_never_shows_model_name_as_fact():
+    text = summarize("storeTransaction", {"transactions": [{
+        "type": "withdrawal", "amount": "10", "source_id": "77", "source_name": "บัญชีกสิกร",
+        "destination_name": "ร้านป้า"}]})
+    assert text.startswith("รายจ่าย 10 จาก บัญชี id 77 (⚠")   # ชื่อจริงอ่านไม่ได้: แสดง id พร้อมคำเตือน
+    assert "จาก บัญชีกสิกร" not in text
+
+
+def test_matching_name_and_id_shows_plain_name():
+    text = summarize("storeTransaction", {"transactions": [{
+        "type": "withdrawal", "amount": "10", "source_id": "1", "source_name": " บัญชีกสิกร ",
+        "destination_name": "ร้านป้า"}]})
+    assert text == "รายจ่าย 10 จาก บัญชีกสิกร → ร้านป้า"
+
+
+# ---- 2. id ที่ซ้อนอยู่ใน transactions[] ต้องผ่านกฎ R6 (ห้ามเดา id)
+
+def test_guessed_account_id_inside_transactions_is_rejected(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    for field in ("source_id", "destination_id", "category_id", "budget_id", "bill_id"):
+        text, err = call(ts, ctx, "storeTransaction", {"transactions": [{
+            "type": "withdrawal", "date": "2026-12-22", "amount": "50", "description": "x",
+            "source_id": "1", "destination_name": "ร้านป้า", field: "555"}]})
+        assert err and "555" in text, field
+        assert ctx.pending is None
+    # ทุก split ถูกตรวจ ไม่ใช่แค่ split แรก
+    text, err = call(ts, ctx, "storeTransaction", {"transactions": [
+        {"type": "withdrawal", "date": "2026-12-22", "amount": "5", "description": "a", "source_id": "1"},
+        {"type": "withdrawal", "date": "2026-12-22", "amount": "5", "description": "b", "source_id": "8"}]})
+    assert err and "8" in text and ctx.pending is None
+    assert writes(reqs) == []
+
+
+def test_seen_nested_ids_and_free_text_ids_still_pass(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "storeTransaction", {"transactions": [{
+        "type": "transfer", "date": "2026-12-22", "amount": "50", "description": "โอนเก็บ",
+        "source_id": "1", "destination_id": "2",
+        "external_id": "INV-2026-001"}]})                  # ข้อความอิสระของผู้ใช้ ไม่ใช่การอ้างถึงข้อมูล
+    assert not err, text
+    assert ctx.pending is not None
+
+
+# ---- 3. แก้รายการแยกจ่าย: ส่วนอื่นต้องไม่หาย
+
+def test_present_shows_journal_ids_of_split_groups():
+    shown = rules.present("getTransaction", {"id": "10"}, flatten_jsonapi(SPLIT_GROUP))
+    assert [s["transaction_journal_id"] for s in shown["item"]["splits"]] == ["21", "22"]
+    single = rules.present("getTransaction", {"id": "4"}, flatten_jsonapi(SINGLE_GROUP))
+    assert "transaction_journal_id" not in single["item"]  # รายการส่วนเดียวไม่ต้องใช้ (ประหยัด token)
+
+
+def test_split_update_without_journal_id_is_refused(monkeypatch):
+    """Firefly สร้างส่วนใหม่ให้ split ที่ไม่มี transaction_journal_id แล้วลบทุกส่วนเดิมที่ไม่ได้อ้างถึง"""
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [{"amount": "350"}]})
+    assert err and ctx.pending is None
+    assert "21" in text and "22" in text                    # บอกโมเดลว่ามีส่วนไหนบ้าง
+    assert writes(reqs) == []
+
+
+def test_split_update_that_drops_another_split_is_refused(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+        {"transaction_journal_id": "21", "amount": "350"}]})
+    assert err and ctx.pending is None
+    assert "22" in text and "ค่าเดินทาง" in text            # ส่วนที่จะถูกลบ
+    assert writes(reqs) == []
+
+
+def test_split_update_with_journal_of_another_group_is_refused(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)                        # journal 4 เคยเห็น แต่เป็นของรายการ 4
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+        {"transaction_journal_id": "4", "amount": "1"}, {"transaction_journal_id": "21"},
+        {"transaction_journal_id": "22"}]})
+    assert err and ctx.pending is None and writes(reqs) == []
+
+
+def test_guessed_journal_id_is_rejected_by_r6(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+        {"transaction_journal_id": "21", "amount": "350"}, {"transaction_journal_id": "23"}]})
+    assert err and "23" in text and "ไม่ได้มาจากผลการอ่าน" in text
+    assert ctx.pending is None and writes(reqs) == []
+
+
+def test_editing_one_split_keeps_the_others(monkeypatch):
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    args = {"id": "10", "group_title": "ซื้อของตลาด", "transactions": [
+        {"transaction_journal_id": "21", "amount": "350"}, {"transaction_journal_id": "22"}]}
+    text, err = call(ts, ctx, "updateTransaction", args)
+    assert not err, text
+    summary = ctx.pending.summary
+    assert "ค่าอาหาร" in summary and "350" in summary
+    assert "“ค่าเดินทาง” คงเดิม" in summary
+    assert "ชื่อรายการเป็น" not in summary                 # ส่งชื่อเดิมกลับมาตามที่ Firefly บังคับ ไม่ใช่การเปลี่ยนชื่อ
+
+    from app.services import pending
+    from app.subagent.toolset import execute_confirmed
+    rec = pending.take(ctx.pending.id, "t", "tok")
+    asyncio.run(execute_confirmed(ctx.agent, rec, AgentCtx(agent=ctx.agent, tenant_id="t",
+                                                            owner=owner_of("t", "tok"), token="tok")))
+    put = [b for m, p, b in reqs if m == "PUT"]
+    assert len(put) == 1
+    journals = {s["transaction_journal_id"] for s in put[0]["transactions"]}
+    assert journals == {"21", "22"}                         # Firefly จะไม่ลบส่วนไหน
+
+
+def test_split_update_without_group_title_is_refused(monkeypatch):
+    """Firefly ตอบ 422 ถ้าส่งมากกว่าหนึ่งส่วนโดยไม่มี group_title (ตรวจกับ Firefly 6.7.21 จริงแล้ว)"""
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "transactions": [
+        {"transaction_journal_id": "21", "amount": "350"}, {"transaction_journal_id": "22"}]})
+    assert err and ctx.pending is None
+    assert "group_title" in text and "“ซื้อของตลาด”" in text      # บอกชื่อเดิมให้โมเดลส่งกลับมา
+    assert writes(reqs) == []
+
+
+def test_single_split_update_needs_no_journal_id(monkeypatch):
+    """รายการส่วนเดียว: Firefly แก้ส่วนนั้นเสมอ (GroupUpdateService) ไม่ต้องระบุ journal"""
+    reqs = []
+    ts, ctx = firefly(monkeypatch, reqs)
+    read_accounts_and_groups(ts, ctx)
+    text, err = call(ts, ctx, "updateTransaction", {"id": "4", "transactions": [{"amount": "60"}]})
+    assert not err, text
+    assert ctx.pending is not None
+
+
+def test_split_check_fails_closed_when_group_cannot_be_read(monkeypatch):
+    reqs = []
+    routes = {k: v for k, v in FIREFLY.items() if k != "/api/v1/transactions/10"}
+    ts, ctx = firefly(monkeypatch, reqs, routes)
+    ts.seen_ids.update({"10", "21", "22"})
+    text, err = call(ts, ctx, "updateTransaction", {"id": "10", "group_title": "ซื้อของตลาด", "transactions": [
+        {"transaction_journal_id": "21", "amount": "350"}, {"transaction_journal_id": "22"}]})
+    assert err and ctx.pending is None and writes(reqs) == []

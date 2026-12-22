@@ -98,6 +98,8 @@ class Catalog:
         self.actions: dict[str, Action] = build_actions(spec, policy)
         self.title = spec.get("info", {}).get("title", "")
         self.index = ActionIndex(self.actions, (policy or {}).get("synonyms"))
+        # ช่องที่ชื่อเหมือน id แต่เป็นข้อความอิสระ (ไม่ใช่การอ้างถึงข้อมูลในระบบ) กฎห้ามเดา id จึงไม่ตรวจ
+        self.not_ids: frozenset[str] = frozenset((policy or {}).get("not_ids", []))
         # action มากเกิน: ไม่ใส่รายการทั้งหมดใน prompt ให้โมเดลค้นผ่าน search_actions แทน
         self.use_search = len(self.actions) > search_threshold
         # GET ที่ path เดียวกัน ใช้ดึงชื่อสิ่งที่จะถูกแก้/ลบ มาแสดงในข้อความยืนยัน

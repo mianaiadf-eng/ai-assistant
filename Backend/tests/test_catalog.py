@@ -544,3 +544,44 @@ def test_popup_claim_without_pending_sends_model_back(reply, flagged):
 def test_system_note_written_by_model_is_removed():
     from app.subagent.toolset import SYSTEM_NOTE
     assert SYSTEM_NOTE.sub("", "กรุณารอ\n\n(บันทึกจากระบบ: ผู้ใช้กดยกเลิก “[ลบ] x — y” ไม่มีการลบ)") == "กรุณารอ"
+
+
+# ------------------------------------------------------------------ R6: id ที่ซ้อนอยู่ใน body
+
+NESTED_SPEC = {**SPEC, "paths": {**SPEC["paths"], "/orders": {"post": {
+    "operationId": "createOrder", "summary": "Create order", "tags": ["Orders"],
+    "requestBody": {"required": True, "content": {"application/json": {"schema": {
+        "type": "object", "properties": {
+            "note": {"type": "string"},
+            "customer": {"type": "object", "properties": {"customerId": {"type": "string"}}},
+            "lines": {"type": "array", "items": {"type": "object", "properties": {
+                "product_id": {"type": "string"}, "qty": {"type": "integer"},
+                "external_id": {"type": "string"}}}}}}}}}}}}}
+
+
+def test_nested_ids_in_body_must_come_from_reads():
+    """R6 เดิมตรวจแค่ id ชั้นนอก id ใน lines[] / customer ที่โมเดลเดาเองผ่านไปถึงกล่องยืนยันได้"""
+    reqs = []
+    ts, agent = toolset(reqs, seen_ids={"p1", "c1"}, spec=NESTED_SPEC)
+    for body, guessed in (
+        ({"lines": [{"product_id": "p1", "qty": 1}, {"product_id": "p9", "qty": 2}]}, "p9"),  # split ที่ 2
+        ({"customer": {"customerId": "c7"}, "lines": [{"product_id": "p1"}]}, "c7"),           # object ซ้อน
+        ({"lines": [{"product_id": 42}]}, "42"),                                                 # id เป็นตัวเลข
+    ):
+        ctx = Ctx("t1", "tok", agent=agent)
+        text, err = run(ts.run("call_action", {"action_id": "createOrder", "args": body}, ctx))
+        assert err and guessed in text, body
+        assert ctx.pending is None
+    assert not [r for r in reqs if r[0] != "GET"]
+
+
+def test_nested_seen_ids_pass_and_policy_can_mark_free_text_ids():
+    reqs = []
+    ts, agent = toolset(reqs, seen_ids={"p1", "c1"}, spec=NESTED_SPEC,
+                        policy={**POLICY, "not_ids": ["external_id"]})
+    ctx = Ctx("t1", "tok", agent=agent)
+    text, err = run(ts.run("call_action", {"action_id": "createOrder", "args": {
+        "customer": {"customerId": "c1"},
+        "lines": [{"product_id": "p1", "qty": 1, "external_id": "PO-2026-7"}]}}, ctx))
+    assert not err, text
+    assert ctx.pending is not None

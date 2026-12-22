@@ -52,7 +52,7 @@ class NativeFunction:
 class OpenAPI:
     """แหล่ง action จากเอกสาร OpenAPI 3 (JSON)
     spec: ชื่อไฟล์ในโฟลเดอร์ของ agent หรือ URL
-    policy: blocked_tags / blocked / risk / labels / defaults (ดู app/openapi/spec.py)
+    policy: blocked_tags / blocked / risk / labels / defaults / synonyms / not_ids (ดู app/openapi/spec.py)
     search_threshold: ถ้าจำนวน action มากกว่านี้ จะไม่ใส่รายการทั้งหมดใน prompt ให้โมเดลค้นด้วย search_actions"""
     spec: str
     policy: dict = field(default_factory=dict)

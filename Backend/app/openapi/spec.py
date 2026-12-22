@@ -4,7 +4,8 @@
   GET -> read, POST/PUT/PATCH -> write, DELETE -> destructive
 sub agent ปรับได้ผ่าน policy: risk (รายตัว), blocked / blocked_tags (ซ่อนและเรียกไม่ได้), labels (ชื่อไทย),
 defaults (ค่าที่ใส่ให้เองเมื่อโมเดลไม่ส่ง สำหรับ spec ที่ไม่ตรงกับพฤติกรรมจริง),
-synonyms (คำไทยของระบบนี้ -> คำอังกฤษในเอกสาร API ใช้ตอนค้น action ดู app/openapi/search.py)
+synonyms (คำไทยของระบบนี้ -> คำอังกฤษในเอกสาร API ใช้ตอนค้น action ดู app/openapi/search.py),
+not_ids (ช่องที่ชื่อเหมือน id แต่เป็นข้อความอิสระ กฎห้ามเดา id ไม่ตรวจ ใช้ใน app/subagent/toolset.py)
 """
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
