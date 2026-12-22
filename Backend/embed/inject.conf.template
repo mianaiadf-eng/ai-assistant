@@ -15,6 +15,9 @@
 # - ระบบที่มี CSP: เติม ASSISTANT_URL ใน script-src และ ASSISTANT_URL/ASSISTANT_WS ใน connect-src
 #   ส่วนอื่นของ CSP คงเดิม (ไม่ปิด CSP) ระบบที่ไม่มี CSP ก็ยังไม่มีเหมือนเดิม
 #   ถ้า CSP ของระบบมีแค่ default-src (ไม่มี script-src / connect-src) ต้องแก้ไฟล์นี้ให้รองรับก่อน
+# - ระบบที่ปิดไมโครโฟนด้วย Permissions-Policy (microphone=() เช่น Firefly III): เปลี่ยนเป็น microphone=(self)
+#   ให้ปุ่มสั่งด้วยเสียงของ widget ใช้ได้ เปิดให้เฉพาะหน้าของระบบเอง (ไม่รวม iframe จากที่อื่น)
+#   ส่วนอื่นของ header คงเดิม ระบบที่ไม่ได้ส่ง header นี้ เบราว์เซอร์อนุญาตให้หน้าตัวเองใช้อยู่แล้ว
 
 map $http_upgrade $ai_connection_upgrade {
     default upgrade;
@@ -36,6 +39,11 @@ map $ai_csp_connect $ai_csp {
     default                                     $ai_csp_connect;
 }
 
+map $upstream_http_permissions_policy $ai_permissions {
+    "~^(?<ai_pp_pre>.*)microphone=\(\)(?<ai_pp_post>.*)$"  "${ai_pp_pre}microphone=(self)${ai_pp_post}";
+    default                                                  $upstream_http_permissions_policy;
+}
+
 server {
     listen 80;
     client_max_body_size 100m;
@@ -54,6 +62,8 @@ server {
         # add_header ที่ค่าว่างจะไม่ถูกส่ง: ระบบที่ไม่มี CSP จึงไม่มี header นี้เพิ่มขึ้นมา
         proxy_hide_header Content-Security-Policy;
         add_header Content-Security-Policy $ai_csp always;
+        proxy_hide_header Permissions-Policy;
+        add_header Permissions-Policy $ai_permissions always;
 
         proxy_set_header Accept-Encoding "";     # sub_filter ต้องอ่าน HTML ที่ไม่บีบอัด
         sub_filter '</body>' '<script nonce="$ai_nonce" src="${ASSISTANT_URL}/widget.js" data-tenant="${ASSISTANT_TENANT}" data-key="${ASSISTANT_KEY}" defer></script></body>';
