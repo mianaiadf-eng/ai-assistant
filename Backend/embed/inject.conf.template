@@ -1,0 +1,63 @@
+# nginx กลางสำหรับฝัง widget ผู้ช่วยในระบบใดก็ได้ โดยไม่แก้โค้ดของระบบนั้น
+# ทุกระบบใช้ไฟล์นี้ไฟล์เดียว (mount จาก agents/<ระบบ>/embed/docker-compose.yml) ห้ามคัดลอกไปแก้ในโฟลเดอร์ของระบบ
+#
+# ค่าจาก .env ของ embed (image nginx แทนค่า ${...} ที่ตั้งไว้ตอน container เริ่ม ตัวแปรของ nginx เองใช้ $ ไม่มีวงเล็บ):
+#   UPSTREAM          ที่อยู่ของระบบหลักภายในเครือข่าย docker เช่น http://app:8080
+#   ASSISTANT_URL     ที่อยู่ backend ผู้ช่วย (HTTP) ที่เบราว์เซอร์เห็น เช่น http://localhost:8000
+#   ASSISTANT_WS      ที่อยู่เดียวกันแบบ WebSocket เช่น ws://localhost:8000
+#   ASSISTANT_TENANT  client id ใน Backend/tenants.json
+#   ASSISTANT_KEY     public_key ของ client นั้น
+#
+# สิ่งที่ทำ:
+# - ส่งต่อทุก request ให้ระบบหลัก (รวม WebSocket ของระบบหลัก เช่น socket.io)
+# - แทรก <script src="$ASSISTANT_URL/widget.js"> ก่อน </body> ของหน้า HTML
+# - ระบบที่ใช้ CSP แบบ nonce: ใส่ nonce เดียวกับใน header ให้สคริปต์ที่แทรก
+# - ระบบที่มี CSP: เติม ASSISTANT_URL ใน script-src และ ASSISTANT_URL/ASSISTANT_WS ใน connect-src
+#   ส่วนอื่นของ CSP คงเดิม (ไม่ปิด CSP) ระบบที่ไม่มี CSP ก็ยังไม่มีเหมือนเดิม
+#   ถ้า CSP ของระบบมีแค่ default-src (ไม่มี script-src / connect-src) ต้องแก้ไฟล์นี้ให้รองรับก่อน
+
+map $http_upgrade $ai_connection_upgrade {
+    default upgrade;
+    ""      close;
+}
+
+map $upstream_http_content_security_policy $ai_nonce {
+    "~'nonce-(?<ai_n>[^']+)'"  $ai_n;
+    default                    "";
+}
+
+map $upstream_http_content_security_policy $ai_csp_connect {
+    "~^(?<ai_pre>.*connect-src)(?<ai_post>.*)$"  "$ai_pre ${ASSISTANT_URL} ${ASSISTANT_WS}$ai_post";
+    default                                      $upstream_http_content_security_policy;
+}
+
+map $ai_csp_connect $ai_csp {
+    "~^(?<ai_pre>.*script-src)(?<ai_post>.*)$"  "$ai_pre ${ASSISTANT_URL}$ai_post";
+    default                                     $ai_csp_connect;
+}
+
+server {
+    listen 80;
+    client_max_body_size 100m;
+
+    location / {
+        proxy_pass ${UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $ai_connection_upgrade;
+        proxy_read_timeout 3600s;
+
+        # add_header ที่ค่าว่างจะไม่ถูกส่ง: ระบบที่ไม่มี CSP จึงไม่มี header นี้เพิ่มขึ้นมา
+        proxy_hide_header Content-Security-Policy;
+        add_header Content-Security-Policy $ai_csp always;
+
+        proxy_set_header Accept-Encoding "";     # sub_filter ต้องอ่าน HTML ที่ไม่บีบอัด
+        sub_filter '</body>' '<script nonce="$ai_nonce" src="${ASSISTANT_URL}/widget.js" data-tenant="${ASSISTANT_TENANT}" data-key="${ASSISTANT_KEY}" defer></script></body>';
+        sub_filter_once on;
+        sub_filter_types text/html;
+    }
+}

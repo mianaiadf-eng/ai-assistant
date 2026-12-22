@@ -14,7 +14,9 @@ AGENT = SubAgent(
     description="บอร์ดคัมบัง (Planka): โปรเจกต์ บอร์ด ลิสต์ การ์ด งานย่อย ป้ายกำกับ ความคิดเห็น "
                 "รวมถึงข้อมูลที่ผู้ใช้จัดเก็บเป็นการ์ด เช่น บอร์ดตารางสอบ",
     keywords=["planka", "บอร์ด", "การ์ด", "ลิสต์", "โปรเจกต์", "คัมบัง", "งานย่อย", "ป้ายกำกับ"],
-    base_url="http://localhost:1337",
+    base_url="http://localhost:8091",   # Planka ใน agents/planka/embed (ผ่าน nginx กลาง)
+    # widget ในหน้า Planka: หน้าเว็บเก็บ access token ไว้ใน cookie accessToken แล้วส่งเป็น Bearer
+    widget={"token": {"from": "cookie", "name": "accessToken"}},
     ui=ui,   # พาผู้ใช้ไปดูบนหน้าจอ Planka (agents/planka/ui.py)
     present=rules.present,   # getProjects: จัดบอร์ดเข้าไปในโปรเจกต์ (agents/planka/rules.py)
     check=rules.check,       # deleteProject: นับบอร์ดจริงก่อนขึ้นกล่องยืนยัน

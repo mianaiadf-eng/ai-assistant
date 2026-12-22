@@ -119,6 +119,56 @@ def test_validate_tenants_names_the_broken_client(monkeypatch):
         security.validate_tenants()
 
 
+def _with_host_agent(monkeypatch, widget):
+    from app.subagent import registry
+    from app.subagent.base import SubAgent
+    agent = SubAgent("hostsys", "Host", "ระบบทดสอบ", widget=widget)
+    registry.register(agent)
+    monkeypatch.setitem(security.TENANTS, "h", {"public_key": "pk_h", "allowed_origins": [],
+                                                "host_agent": "hostsys"})
+    return registry
+
+
+def test_widget_comes_from_host_agent(monkeypatch):
+    """ความรู้ว่า session อยู่ตรงไหนเป็นของระบบ: client ไม่ต้องใส่ widget เอง"""
+    registry = _with_host_agent(monkeypatch, {"token": {"from": "meta", "name": "csrf-token"},
+                                              "request": {"auth": "none"}})
+    try:
+        h = security.widget_host("h")
+        assert h["token"] == {"from": "meta", "name": "csrf-token"}
+        assert h["request"]["auth"] is None
+    finally:
+        registry.unregister("hostsys")
+
+
+def test_tenant_widget_overrides_host_agent(monkeypatch):
+    registry = _with_host_agent(monkeypatch, {"token": {"from": "meta", "name": "csrf-token"}})
+    try:
+        security.TENANTS["h"]["widget"] = {"token": {"from": "cookie", "name": "other"}}
+        assert security.widget_host("h")["token"] == {"from": "cookie", "name": "other"}
+    finally:
+        registry.unregister("hostsys")
+
+
+def test_bad_widget_in_agent_names_the_agent(monkeypatch):
+    registry = _with_host_agent(monkeypatch, {"token": {"from": "eval", "name": "x"}})
+    try:
+        with pytest.raises(ValueError, match="agents/hostsys"):
+            security.widget_host("h")
+    finally:
+        registry.unregister("hostsys")
+
+
+@pytest.mark.parametrize("cfg, field", [
+    ({"host_agent": "no_such_system"}, "host_agent"),
+    ({"agents": ["no_such_system"]}, "agents"),
+])
+def test_validate_tenants_rejects_unknown_agent(monkeypatch, cfg, field):
+    monkeypatch.setattr(security, "TENANTS", {**TENANTS, "typo": cfg})
+    with pytest.raises(ValueError, match=f"typo.*{field}"):
+        security.validate_tenants()
+
+
 def test_check_access_used_by_websocket():
     security.check_access("pk_one", "http://host-one", "t1")
     with pytest.raises(HTTPException) as e:

@@ -5,13 +5,13 @@
 
 | ไฟล์ | หน้าที่ |
 |---|---|
-| `agent.py` | `SubAgent(...)` ค่าตั้ง ล็อกอิน policy ของ OpenAPI ศัพท์ไทย และตัวอย่างคำสั่ง |
+| `agent.py` | `SubAgent(...)` ค่าตั้ง ล็อกอิน policy ของ OpenAPI ศัพท์ไทย `widget` (อ่าน session จากหน้าเว็บ) และตัวอย่างคำสั่ง |
 | `openapi.json` | เอกสาร API ของ Planka (สร้างจาก source ดูหัวข้อ "สร้าง spec ใหม่") |
 | `skill.md` | ความรู้ที่ส่งให้โมเดล: โครงสร้างข้อมูล และควรเริ่มอ่านจาก action ไหน |
 | `ui.py` | แผนที่ action → หน้าจอ (พาผู้ใช้ไปดูบนหน้าจอ) |
 | `seed.py` | สร้างข้อมูลทดสอบ (โปรเจกต์ "มหาวิทยาลัยทดสอบ" + บอร์ดตารางสอบ) |
 | `tests/` | เทสต์เฉพาะของ Planka (รันพร้อมเทสต์แกนกลางด้วย `pytest`) |
-| `embed/` | วิธีฝัง widget ด้วย nginx แบบเก่า (ดูหัวข้อ "ฝัง widget") |
+| `embed/` | Planka 2.3.1 + Postgres + nginx กลาง (`Backend/embed/`) ที่แทรก widget ให้ โดยไม่แก้โค้ด Planka |
 
 ---
 
@@ -58,47 +58,44 @@ react-beautiful-dnd ใส่ attribute นี้ให้เอง จึงไ
 
 ---
 
-## ติดตั้งและตั้งค่า
+## ติดตั้งและรัน (`embed/`)
+```
+cd Backend/agents/planka/embed
+copy .env.example .env        # แล้วตั้ง SECRET_KEY, DB_PASSWORD และ ASSISTANT_KEY
+docker compose up -d          # Planka ที่ http://localhost:8091 บัญชี demo / demo
+```
+- `proxy` ใช้ nginx กลาง `Backend/embed/inject.conf.template` (`UPSTREAM: http://planka:1337`)
+  ส่งต่อทุกอย่างรวม socket.io ให้ Planka และแทรก `<script src="$ASSISTANT_URL/widget.js">` ก่อน `</body>`
+- Planka ไม่มี CSP จึงไม่ต้องปรับอะไร
+- ผู้ดูแลคนแรก (`PLANKA_ADMIN_*` ใน `embed/.env` ค่าเริ่มต้น demo / demo) ถูกสร้างตอนเริ่มครั้งแรก
+- **สร้างข้อมูลทดสอบ** (จากโฟลเดอร์ `Backend`): `.venv\Scripts\python agents\planka\seed.py`
+  (ค่าเริ่มต้น `http://localhost:8091 demo demo` ถ้าคอนโซลแสดงภาษาไทยไม่ได้ ให้ตั้ง `PYTHONIOENCODING=utf-8`)
+- อย่าหยุด container โดยไม่ถามผู้ใช้ และ `docker compose down -v` ลบข้อมูลทั้งหมด
 
 ### `.env` ของ backend
 ```
-AGENT_PLANKA_BASE_URL=http://localhost:1337    # ที่อยู่ API ของ Planka (ค่าเริ่มต้นใน agent.py)
+AGENT_PLANKA_BASE_URL=http://localhost:8091    # ที่อยู่ API ของ Planka (ค่าเริ่มต้นใน agent.py)
 ```
 
 ### client ใน `Backend/tenants.json`
 ```json
-"planka-api": {
+"planka-web": {
   "title": "Planka",
-  "public_key": "pk_ค่าสุ่ม",
-  "allowed_origins": ["http://localhost:3000"],
-  "widget": {"token": {"from": "cookie", "name": "accessToken"}},
+  "public_key": "<ASSISTANT_KEY เดียวกับใน embed/.env>",
+  "allowed_origins": ["http://localhost:8091"],
   "host_agent": "planka",
   "agents": ["planka"]
 }
 ```
-- Planka เก็บ token ไว้ใน cookie `accessToken` แบบ httpOnly ฝั่งเซิร์ฟเวอร์จึงเรียก API แทนไม่ได้ ต้องให้หน้าเว็บเป็นคนเรียก (`host_agent`)
+- วิธีอ่าน session อยู่ใน `widget=` ของ `agent.py` (ไม่ต้องใส่ใน `tenants.json`):
+  หน้าเว็บ Planka เก็บ access token ใน cookie `accessToken` widget อ่านแล้วส่งเป็น `Authorization: Bearer`
 - `agents: ["planka"]` ทำให้ผู้ใช้เห็นแค่ Planka ถ้าจะให้สั่งงานระบบอื่นจากหน้า Planka ได้ ให้เพิ่มชื่อระบบนั้นเข้าไป
 
-### ฝัง widget
-ตอนนี้ใช้วิธีเพิ่มหนึ่งบรรทัดใน `planka/client/index.html`:
-```html
-<script src="http://localhost:8000/widget.js" data-tenant="planka-api" data-key="pk_..." defer></script>
-```
-ส่วน `embed/` เป็นวิธีเก่าที่ใช้ nginx แทรกสคริปต์โดยไม่แก้ไฟล์ของ Planka
-แต่ `embed/assistant/widget.js` เป็น widget รุ่นแรก (HTTP ล้วน ยังไม่มี WebSocket, auth กลาง และการพาไปดูบนหน้าจอ)
-ถ้าจะใช้ nginx ต่อ ให้เปลี่ยนให้แทรก `widget.js` ของ backend แทน
-
----
-
-## สภาพแวดล้อมทดสอบในเครื่อง
-
-Planka อยู่ที่ `C:\aucc2027\planka` บัญชี `demo` / `demo`
-- **รันแบบ dev:** `docker compose -f docker-compose-dev.yml up -d` API อยู่ที่ :1337 หน้าเว็บที่ :3000 (ส่งต่อ `/api` ให้)
-  - แบบ production ใช้ port 3000 เหมือนกัน เปิดได้ทีละแบบ
-  - อย่าหยุด container ของผู้ใช้โดยไม่ถาม และ `down -v` ลบข้อมูลทั้งหมด ต้องถามก่อน
-- **สร้างข้อมูลทดสอบ** (จากโฟลเดอร์ `Backend`): `.venv\Scripts\python agents\planka\seed.py http://localhost:1337`
-- **สร้าง spec ใหม่เมื่อ Planka เปลี่ยนเวอร์ชัน:**
-  `MSYS_NO_PATHCONV=1 docker exec -w /app planka-planka-server-1 node -e "const c=require('./config/swagger');process.stdout.write(JSON.stringify(require('swagger-jsdoc')(c)))" > agents/planka/openapi.json`
+### สร้าง spec ใหม่เมื่อ Planka เปลี่ยนเวอร์ชัน
+image ที่ใช้งานจริงไม่มี `swagger-jsdoc` จึงต้องสร้างจาก source ของ Planka เวอร์ชันเดียวกับ image
+(`openapi.json` ปัจจุบันเป็น 2.3.1 มี 76 path) เช่น รัน Planka แบบ dev จาก repo `planka` ที่ checkout tag นั้นแล้ว:
+`MSYS_NO_PATHCONV=1 docker exec -w /app planka-planka-server-1 node -e "const c=require('./config/swagger');process.stdout.write(JSON.stringify(require('swagger-jsdoc')(c)))" > agents/planka/openapi.json`
+แล้วเปลี่ยนเวอร์ชัน image ใน `embed/docker-compose.yml` ให้ตรงกัน และตรวจ selector ในหัวข้อ "หน้าจอ" อีกครั้ง
 
 ### ตัวอย่างคำสั่ง (อยู่ใน `examples` ของ `agent.py` ด้วย)
 - ในบอร์ดตารางสอบมีการ์ดอะไรบ้าง

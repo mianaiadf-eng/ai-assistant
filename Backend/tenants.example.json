@@ -1,20 +1,17 @@
 {
-  "helpdesk-web": {
-    "title": "ระบบแจ้งปัญหา",
-    "public_key": "pk_เปลี่ยนเป็นค่าสุ่มของแต่ละ_tenant",
-    "allowed_origins": [
-      "https://helpdesk.example.com"
-    ],
-    "widget": {
-      "token": {
-        "from": "cookie",
-        "name": "accessToken"
-      }
-    },
-    "host_agent": "helpdesk",
-    "agents": [
-      "helpdesk"
-    ]
+  "firefly-web": {
+    "title": "Firefly III",
+    "public_key": "pk_เปลี่ยนเป็นค่าสุ่มของแต่ละ_client",
+    "allowed_origins": ["http://localhost:8090"],
+    "host_agent": "firefly",
+    "agents": ["firefly"]
+  },
+  "planka-web": {
+    "title": "Planka",
+    "public_key": "pk_เปลี่ยนเป็นค่าสุ่มของแต่ละ_client",
+    "allowed_origins": ["http://localhost:8091"],
+    "host_agent": "planka",
+    "agents": ["planka"]
   },
   "playground": {
     "title": "หน้าทดสอบ",

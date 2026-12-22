@@ -4,7 +4,7 @@
 
 ระบบที่ต่อไว้แล้วดูได้ในโฟลเดอร์ `Backend/agents/` (หรือที่ `/health`) แต่ละระบบมี `README.md` ของตัวเอง
 
-- **ระบบรอบข้างไม่ต้องแก้โค้ด** เพิ่มแค่ `<script>` หนึ่งบรรทัดเพื่อฝัง widget
+- **ระบบรอบข้างไม่ต้องแก้โค้ด** nginx กลางแทรก `<script>` ของ widget ให้ (หรือเพิ่ม `<script>` บรรทัดเดียวเองก็ได้)
 - **agent หลัก 1 ตัว + sub agent 1:1 กับแต่ละระบบ** เราเขียน sub agent เองทีละระบบ เพราะแต่ละระบบมีเงื่อนไขต่างกัน
 - **งานที่แก้ไขข้อมูลต้องยืนยันก่อนเสมอ** งานลบต้องยืนยันทุกครั้ง และกฎนี้บังคับด้วยโค้ด โมเดลข้ามไม่ได้
 - **ใช้ Typhoon** (API รูปแบบ OpenAI) เป็น LLM หลัก
@@ -117,7 +117,27 @@ backend อ่าน `.env`, `tenants.json` และไฟล์ใน `agents/
 
 ## ต่อระบบใหม่ (เขียน sub agent)
 
-**1. สร้างโฟลเดอร์ `Backend/agents/<ชื่อ>/`** ทุกอย่างของระบบนี้อยู่ในโฟลเดอร์นี้ที่เดียว
+ทุกระบบใช้มาตรฐานเดียวกัน เพื่อให้ต่อระบบเพิ่มได้เรื่อย ๆ โดยแกนกลางไม่ต้องแก้ และเปิดโฟลเดอร์ระบบไหนก็เจอของที่เดิม
+`Backend/tests/test_agent_standard.py` ตรวจมาตรฐานนี้ให้ทุกครั้งที่รัน `pytest` ระบบที่ไม่ผ่านจะทำให้เทสต์แดง
+
+| หลัก | รายละเอียด |
+|---|---|
+| **1 ระบบ = 1 โฟลเดอร์** | ทุกอย่างของระบบอยู่ใน `Backend/agents/<ชื่อ>/` เท่านั้น ทั้งโค้ด ความรู้ วิธีอ่าน session ของหน้าเว็บ วิธีรัน และข้อมูลทดสอบ |
+| **ไม่แตะ repo ของระบบ** | ไม่แก้และไม่ fork โค้ดของระบบรอบข้าง ฝัง widget ด้วย nginx กลาง (`Backend/embed/`) อัปเกรดระบบ = เปลี่ยนเวอร์ชัน image |
+| **แกนกลางเป็นกลาง** | `Backend/app/` ไม่มีชื่อหรือความรู้ของระบบใด ถ้าต้องเพิ่มความสามารถให้แกนกลาง ต้องเป็นของทั่วไปที่ระบบอื่นใช้ได้ (เช่น hook) |
+| **แยกความรู้ของระบบออกจากค่าที่ติดตั้ง** | วิธีทำงานกับระบบ (รวม `widget=`) อยู่ใน `agent.py` ส่วนค่าที่ต่างกันตามที่ติดตั้ง (key, origin, URL) อยู่ใน `tenants.json` / `.env` |
+| **ชื่อเดียวกันทุกที่** | โฟลเดอร์ `agents/<ชื่อ>/` = `AGENT.name` = client `<ชื่อ>-web` = compose `<ชื่อ>-assistant` = `AGENT_<ชื่อ>_BASE_URL` |
+
+### port ของระบบที่ฝัง widget (ห้ามซ้ำ ระบบใหม่ใช้เลขถัดไป)
+
+| port | ระบบ | ที่มา |
+|---|---|---|
+| 8000 | backend ผู้ช่วย | `uvicorn` |
+| 8090 | Firefly III | `agents/firefly/embed/` |
+| 8091 | Planka | `agents/planka/embed/` |
+
+**1. คัดลอก `Backend/agents/_template/` เป็น `Backend/agents/<ชื่อ>/`** แล้วแก้ทุกจุดที่มี `<...>`
+(loader ข้ามโฟลเดอร์ที่ขึ้นต้นด้วย `_` ต้นแบบจึงไม่ถูกโหลด) ทุกอย่างของระบบนี้อยู่ในโฟลเดอร์นี้ที่เดียว
 
 | ไฟล์ | บังคับ | หน้าที่ |
 |---|---|---|
@@ -128,8 +148,9 @@ backend อ่าน `.env`, `tenants.json` และไฟล์ใน `agents/
 | `openapi.json` | | เอกสาร API |
 | `ui.py` | | พาผู้ใช้ไปดูบนหน้าจอ (เฉพาะระบบที่ฝัง widget) |
 | `rules.py` | | hook `adapt` / `present` / `check` / `summarize`: กฎของระบบที่ไม่ควรให้โมเดลคิดเอง |
+| `embed/` | ✓ ถ้าฝัง widget | `docker-compose.yml` + `.env.example`: ระบบเวอร์ชันที่ทดสอบแล้ว + nginx กลาง (ดูข้อ 4) |
+| `seed.py` | | สร้างข้อมูลทดสอบในระบบจาก `embed/` |
 | `tests/` | | เทสต์เฉพาะระบบ (`pytest` รันให้พร้อมเทสต์แกนกลาง) |
-| อื่น ๆ | | สคริปต์สร้างข้อมูลทดสอบ, ไฟล์ติดตั้ง ฯลฯ |
 
 ```python
 # agents/helpdesk/agent.py
@@ -146,6 +167,7 @@ AGENT = SubAgent(
     keywords=["ตั๋ว", "แจ้งปัญหา", "helpdesk"],             # ตรงคำ = ไม่ต้องเรียก LLM เพื่อเลือกระบบ
     base_url="https://helpdesk.example.com",
     auth={"type": "bearer"},                          # หรือ {"type": "header", "name": "X-Api-Key"}
+    widget={"token": {"from": "cookie", "name": "accessToken"}},   # ฝัง widget ในระบบนี้: อ่าน session จากไหน
     login={"path": "/api/login",                      # ใช้ตอนผู้ใช้ผูกบัญชี (หรือส่งเป็นฟังก์ชัน async)
            "body": {"username": "{username}", "password": "{password}"},
            "token_field": "token"},
@@ -180,6 +202,7 @@ AGENT = SubAgent(
 | `policy.synonyms` | คำไทยที่ผู้ใช้เรียกสิ่งของในระบบนี้ → คำในเอกสาร API ให้ค้น action ด้วยภาษาไทยเจอ (แกนกลางรู้แค่กริยาไทยทั่วไป เช่น ลบ สร้าง แก้) |
 | `policy.defaults` | ค่าที่ส่งให้เองเมื่อ spec บอกไม่ครบ (ไม่แสดงในกล่องยืนยัน) |
 | `examples` | ตัวอย่างคำสั่ง widget แสดงในข้อความต้อนรับ |
+| `widget` | เมื่อฝัง widget ในหน้าเว็บของระบบนี้: widget อ่านตัวตนผู้ใช้จากไหน และเรียก API ของระบบอย่างไร (ดูข้อ 3) ไม่ฝัง = ไม่ต้องใส่ |
 | `search_threshold` | จำนวน action ที่เกินแล้วจะเปลี่ยนเป็นโหมดค้นหา |
 | `present` | `present(action, args, data)` ปรับผลการอ่านก่อนส่งให้โมเดล เช่น จัดข้อมูลที่ผูกกันด้วย id ยาว ๆ ให้อยู่ในรูปที่อ่านตรง ๆ ได้ (การตรวจ id ยังใช้ผลดิบ) |
 | `check` | `async check(action, args, ctx)` ตรวจเงื่อนไขของระบบด้วยโค้ดก่อนขึ้นกล่องยืนยัน คืนเหตุผลถ้ายังทำไม่ได้ (โมเดลได้ข้อความนี้แทนกล่องยืนยัน) หรือ `None` |
@@ -192,14 +215,55 @@ AGENT = SubAgent(
 
 **2. เขียน `skill.md`** อธิบายโครงสร้างข้อมูล และควรเริ่มอ่านจาก action ไหน ช่วยลดอาการโมเดลยอมแพ้
 
-**3. เปิดให้ client ใช้** ใน `Backend/tenants.json` (ไฟล์นี้เก็บเฉพาะ "ระบบที่ฝัง widget")
+**3. บอกวิธีอ่าน session ของหน้าเว็บ (`widget=` ใน `agent.py`)** เฉพาะระบบที่ฝัง widget
+แต่ละระบบเก็บ session ต่างกัน และเป็นความรู้ของระบบ (ทุกที่ที่ติดตั้งระบบนี้ใช้ค่าเดียวกัน) จึงอยู่ใน `agent.py` ไม่ต้องแก้ `widget.js`
+(เซิร์ฟเวอร์ตรวจค่าตอนเปิด ถ้าตั้งผิดจะเปิดไม่ขึ้นและบอกว่าผิดที่ไหน)
+
+| ช่อง | ค่าที่ใช้ได้ |
+|---|---|
+| `token` | ที่อยู่ของ token/ตัวตนผู้ใช้ในหน้าเว็บ `{"from", "name", "field"?}` ถ้าไม่ตั้ง widget จะสร้างรหัสผู้ใช้ชั่วคราวเอง แล้วให้ผูกบัญชีทีละระบบ |
+| `token.from` | `cookie` · `localStorage` · `sessionStorage` · `meta` (`<meta name=...>`) · `global` (ตัวแปรใน `window` เช่น `App.user.token`) |
+| `token.field` | ถ้าค่าที่เก็บเป็น JSON ให้ระบุช่อง เช่น `user.token` |
+| `request.auth` | `"bearer"` (ค่าเริ่มต้นเมื่อมี token) · `"none"` (ใช้ cookie ของหน้าเว็บอย่างเดียว) · `{"header": "X-Auth-Token", "prefix": ""}` |
+| `request.csrf` | `{"from": "cookie" หรือ "meta", "name": "...", "header": "..."}` อ่านใหม่ทุกครั้งที่เรียก |
+| `request.headers` | header คงที่เพิ่มเติม เช่น `{"X-Requested-With": "XMLHttpRequest"}` (ตั้ง `Cookie` `Origin` `Content-Type` ฯลฯ ไม่ได้) |
+
+```python
+widget={"token": {"from": "cookie", "name": "accessToken"}}                      # token ใน cookie ส่งเป็น Bearer (Planka)
+widget={"token": {"from": "meta", "name": "csrf-token"},                         # session cookie แบบ httpOnly + CSRF (Firefly)
+        "request": {"auth": "none",
+                    "csrf": {"from": "meta", "name": "csrf-token", "header": "X-CSRF-TOKEN"},
+                    "headers": {"X-Requested-With": "XMLHttpRequest"}}}
+widget={"token": {"from": "localStorage", "name": "auth", "field": "user.token"},  # token เป็น JSON ใน localStorage
+        "request": {"auth": {"header": "X-Auth-Token"}}}
+```
+แบบที่สองใช้ค่าที่อ่านได้และเปลี่ยนตามการล็อกอิน (CSRF) เป็นตัวตนผู้ใช้ เพราะ session จริงเป็น cookie ที่ JavaScript อ่านไม่ได้
+
+**4. ฝัง widget ด้วย nginx กลาง (`embed/`)** ไม่แก้โค้ดของระบบ
+`Backend/embed/inject.conf.template` คือ nginx ตัวเดียวที่ทุกระบบใช้ร่วมกัน (รายละเอียดใน `Backend/embed/README.md`)
+ส่งต่อทุก request ให้ระบบ (รวม WebSocket) แทรก `<script src=".../widget.js">` ก่อน `</body>` และปรับ CSP ให้ widget ทำงานได้โดยไม่ปิด CSP
+
+`agents/<ชื่อ>/embed/docker-compose.yml` (ต้นแบบใน `agents/_template/embed/`):
+- `name: <ชื่อ>-assistant`
+- image ของระบบระบุเวอร์ชันที่ทดสอบแล้ว ห้ามใช้ `latest` (selector ใน `ui.py` และ `openapi.json` ผูกกับเวอร์ชัน)
+- service `proxy` mount `../../../embed/inject.conf.template` และตั้ง `UPSTREAM` เป็นที่อยู่ของระบบในเครือข่าย docker
+- `ASSISTANT_URL` / `ASSISTANT_WS` / `ASSISTANT_TENANT` / `ASSISTANT_KEY` มาจาก `embed/.env`
+- port ไม่ซ้ำกับระบบอื่น (ดูตาราง port ด้านบน แล้วเพิ่มระบบใหม่ลงตาราง)
+- ห้ามมี nginx ของตัวเอง ถ้า nginx กลางยังไม่รองรับระบบนี้ (เช่น CSP แบบอื่น) ให้แก้ nginx กลางให้รองรับแบบทั่วไป
+
+ที่ติดตั้งจริงที่มี reverse proxy อยู่แล้ว ใช้ไฟล์ nginx กลางนี้ได้เลย โดยตั้ง `UPSTREAM` ชี้ไปที่ระบบเดิม
+ถ้าระบบยอมให้แก้หน้าเว็บเอง จะใส่สคริปต์ตรง ๆ ก็ได้ (แต่ตัวที่ใช้ทดสอบในเครื่องต้องใช้ nginx กลาง):
+```html
+<script src="https://assistant.example/widget.js" data-tenant="helpdesk-web" data-key="pk_ค่าสุ่ม" defer></script>
+```
+
+**5. เปิดให้ client ใช้** ใน `Backend/tenants.json` (เก็บเฉพาะค่าที่ต่างกันตามที่ติดตั้ง ไฟล์นี้ไม่ commit ต้นแบบคือ `tenants.example.json`)
 
 ```json
 "helpdesk-web": {
   "title": "ระบบแจ้งปัญหา",
   "public_key": "pk_ค่าสุ่ม",
   "allowed_origins": ["https://helpdesk.example.com"],
-  "widget": {"token": {"from": "cookie", "name": "accessToken"}},
   "host_agent": "helpdesk",
   "agents": ["helpdesk", "crm"]
 }
@@ -207,48 +271,15 @@ AGENT = SubAgent(
 
 | ช่อง | ความหมาย |
 |---|---|
-| `public_key` | key ที่ฝังใน widget ได้ ใช้ได้เฉพาะ client นี้ และเฉพาะ request จาก `allowed_origins` |
-| `widget.token` | ที่อยู่ของ token/ตัวตนผู้ใช้ในหน้าเว็บ `{"from", "name", "field"?}` ถ้าไม่ตั้ง widget จะสร้างรหัสผู้ใช้ชั่วคราวเอง แล้วให้ผูกบัญชีทีละระบบ |
-| `widget.request` | วิธีแนบตัวตนตอน widget เรียก API ของระบบที่ฝังอยู่ (ไม่ตั้ง = `Authorization: Bearer <token>`) ดูตารางด้านล่าง |
-| `host_agent` | sub agent ของระบบที่ฝัง widget (ใช้ session ของหน้าเว็บ ไม่ต้องผูกบัญชี) |
+| client id | `<ชื่อ>-web` สำหรับระบบที่ฝัง widget (ใช้เป็น `ASSISTANT_TENANT` ใน `embed/.env`) |
+| `public_key` | key ที่ฝังใน widget ได้ ใช้ได้เฉพาะ client นี้ และเฉพาะ request จาก `allowed_origins` (ค่าเดียวกับ `ASSISTANT_KEY`) |
+| `host_agent` | sub agent ของระบบที่ฝัง widget (ใช้ session ของหน้าเว็บตาม `widget=` ของ agent นั้น ไม่ต้องผูกบัญชี) |
 | `agents` | sub agent ที่ผู้ใช้ของ client นี้สั่งงานได้ (ไม่ใส่ = ทุกตัว) |
+| `widget` | ไม่ต้องใส่ ใส่เฉพาะเมื่อที่ติดตั้งนี้เก็บ session ต่างจากปกติ (ทับค่า `widget=` ของ `host_agent`) |
 
-**ตัวตนและการเรียก API ของระบบที่ฝัง widget** แต่ละระบบเก็บ session ต่างกัน จึงตั้งใน `tenants.json` ไม่ต้องแก้ `widget.js`
-(เซิร์ฟเวอร์ตรวจค่าตอนเปิด ถ้าตั้งผิดจะเปิดไม่ขึ้นและบอกว่าผิดที่ client ไหน)
+เซิร์ฟเวอร์ตรวจตอนเปิด: `host_agent` / `agents` ต้องเป็น sub agent ที่โหลดได้จริง ถ้าพิมพ์ผิดจะเปิดไม่ขึ้นและบอกว่าผิดที่ client ไหน
 
-| ช่อง | ค่าที่ใช้ได้ |
-|---|---|
-| `token.from` | `cookie` · `localStorage` · `sessionStorage` · `meta` (`<meta name=...>`) · `global` (ตัวแปรใน `window` เช่น `App.user.token`) |
-| `token.field` | ถ้าค่าที่เก็บเป็น JSON ให้ระบุช่อง เช่น `user.token` |
-| `request.auth` | `"bearer"` (ค่าเริ่มต้นเมื่อมี token) · `"none"` (ใช้ cookie ของหน้าเว็บอย่างเดียว) · `{"header": "X-Auth-Token", "prefix": ""}` |
-| `request.csrf` | `{"from": "cookie" หรือ "meta", "name": "...", "header": "..."}` อ่านใหม่ทุกครั้งที่เรียก |
-| `request.headers` | header คงที่เพิ่มเติม เช่น `{"X-Requested-With": "XMLHttpRequest"}` (ตั้ง `Cookie` `Origin` `Content-Type` ฯลฯ ไม่ได้) |
-
-```json
-"widget": {"token": {"from": "cookie", "name": "accessToken"}}
-```
-```json
-"widget": {
-  "token": {"from": "meta", "name": "csrf-token"},
-  "request": {"auth": "none",
-              "csrf": {"from": "cookie", "name": "XSRF-TOKEN", "header": "X-XSRF-TOKEN"},
-              "headers": {"X-Requested-With": "XMLHttpRequest"}}
-}
-```
-```json
-"widget": {
-  "token": {"from": "localStorage", "name": "auth", "field": "user.token"},
-  "request": {"auth": {"header": "X-Auth-Token"}}
-}
-```
-ตัวอย่างแรกคือแบบเดิม (token ใน cookie ส่งเป็น Bearer) ตัวอย่างที่สองคือระบบที่ใช้ session cookie แบบ httpOnly กับ CSRF
-(ใช้ค่าที่อ่านได้และเปลี่ยนตามการล็อกอินเป็นตัวตนผู้ใช้) ตัวอย่างที่สามคือ token ที่เก็บเป็น JSON ใน localStorage
-
-**4. ฝัง widget ในหน้าเว็บ**
-
-```html
-<script src="https://assistant.example/widget.js" data-tenant="helpdesk-web" data-key="pk_ค่าสุ่ม" defer></script>
-```
+**6. รัน `python -m pytest -q`** ให้ผ่านทั้งเทสต์มาตรฐาน (`tests/test_agent_standard.py`) และเทสต์ของระบบ แล้วเขียน `README.md` ของระบบให้ครบตามต้นแบบ
 
 ### รายการ action ในแชต
 
@@ -339,7 +370,11 @@ def ui(action, args, result, phase):
 ```
 Backend/
   agents/                 sub agent ของแต่ละระบบ (โค้ดเฉพาะระบบอยู่ที่นี่เท่านั้น)
-    <ระบบ>/               agent.py + README.md (+ skill.md, openapi.json, ui.py, tests/ ...)
+    _template/            ต้นแบบของระบบใหม่ (ไม่ถูกโหลด)
+    <ระบบ>/               agent.py + README.md (+ skill.md, openapi.json, ui.py, rules.py, seed.py, tests/)
+      embed/              ระบบเวอร์ชันที่ทดสอบแล้ว + nginx กลาง (docker compose)
+  embed/
+    inject.conf.template  nginx กลาง: ฝัง widget ในระบบใดก็ได้โดยไม่แก้โค้ดของระบบ (ทุกระบบใช้ไฟล์นี้)
   app/
     main.py               endpoint HTTP + WebSocket
     security.py           ตรวจ key / origin ต่อ client
@@ -363,7 +398,8 @@ Backend/
       turns.py            bridge แบบ HTTP
     static/               widget.js, playground.html
   tests/                  เทสต์ของแกนกลาง (ใช้ระบบจำลอง ไม่ผูกกับระบบใด)
-  tenants.json            client ที่ฝัง widget (ไม่ commit ใช้ tenants.example.json เป็นต้นแบบ)
+    test_agent_standard.py  ตรวจว่าทุก agents/<ระบบ>/ ทำตามมาตรฐาน
+  tenants.json            client ที่ฝัง widget: key, origin, ระบบที่ใช้ได้ (ไม่ commit ใช้ tenants.example.json เป็นต้นแบบ)
 ```
 
 ---

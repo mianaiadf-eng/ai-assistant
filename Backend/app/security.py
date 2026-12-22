@@ -38,8 +38,10 @@ def authorize(request: Request, tenant_id: str) -> None:
 
 # ---------------------------------------------------------------- ค่าตั้งของ widget ต่อ client
 #
-# แต่ละระบบเก็บตัวตนผู้ใช้และยืนยันตัวตนกับ API ต่างกัน จึงตั้งใน tenants.json แทนการเขียนตายตัวใน widget
-#   "widget": {
+# แต่ละระบบเก็บตัวตนผู้ใช้และยืนยันตัวตนกับ API ต่างกัน จึงไม่เขียนตายตัวใน widget
+# ค่านี้เป็นความรู้ของระบบ จึงตั้งที่ SubAgent(widget=...) ใน agents/<ระบบ>/agent.py
+# client ใน tenants.json ใช้ค่าของ host_agent อัตโนมัติ (ใส่ "widget" ใน tenants.json เพื่อทับเฉพาะที่ติดตั้งนั้น)
+#   widget = {
 #     "token":   {"from": "cookie"|"localStorage"|"sessionStorage"|"meta"|"global", "name": "...", "field"?: "a.b"},
 #     "request": {
 #       "auth":    "bearer" (ค่าเริ่มต้นเมื่อมี token) | "none" | {"header": "X-Auth-Token", "prefix": ""},
@@ -123,19 +125,40 @@ def _request(cfg, has_token: bool, where: str) -> dict:
     return {"auth": auth, "csrf": csrf, "headers": clean}
 
 
-def widget_host(tenant_id: str) -> dict:
-    """ค่าตั้งของ widget ที่ตรวจและเติมค่าเริ่มต้นแล้ว (ValueError ถ้าตั้งผิด)"""
-    widget = (TENANTS.get(tenant_id) or {}).get("widget") or {}
-    where = f"tenants.json [{tenant_id}].widget"
+def check_widget(widget, where: str) -> dict:
+    """ตรวจค่าตั้ง widget และเติมค่าเริ่มต้น (ValueError ถ้าตั้งผิด)"""
+    widget = widget or {}
     if not isinstance(widget, dict):
         raise ValueError(f"{where} ต้องเป็น object")
     token = _token(widget.get("token"), f"{where}.token")
     return {"token": token, "request": _request(widget.get("request"), token is not None, f"{where}.request")}
 
 
+def widget_host(tenant_id: str) -> dict:
+    """ค่าตั้งของ widget ของ client นี้: "widget" ใน tenants.json ถ้ามี ไม่งั้นใช้ของ host_agent"""
+    tenant = TENANTS.get(tenant_id) or {}
+    if "widget" in tenant:
+        return check_widget(tenant["widget"], f"tenants.json [{tenant_id}].widget")
+    host = tenant.get("host_agent")
+    if not host:
+        return check_widget(None, f"tenants.json [{tenant_id}].widget")
+    from app.subagent import registry      # import ตอนใช้ (registry โหลด agents/* ซึ่ง import แกนกลาง)
+    agent = registry.all_agents().get(host)
+    return check_widget(agent.widget if agent else None, f"agents/{host}/agent.py: widget")
+
+
 def validate_tenants() -> None:
     """ตรวจ tenants.json ตอนเปิดเซิร์ฟเวอร์ ตั้งผิดให้รู้ทันที ไม่ใช่ไปพังตอนผู้ใช้เปิด widget"""
-    for tenant_id in TENANTS:
+    from app.subagent import registry
+    available = registry.all_agents()
+    for tenant_id, tenant in TENANTS.items():
+        where = f"tenants.json [{tenant_id}]"
+        host = tenant.get("host_agent")
+        if host is not None and host not in available:
+            raise ValueError(f"{where}.host_agent: ไม่มี sub agent ชื่อ {host!r} ใน agents/ (หรือโหลดไม่สำเร็จ ดู log)")
+        unknown = [n for n in tenant.get("agents") or [] if n not in available]
+        if unknown:
+            raise ValueError(f"{where}.agents: ไม่มี sub agent ชื่อ {unknown} ใน agents/ (หรือโหลดไม่สำเร็จ ดู log)")
         widget_host(tenant_id)
 
 

@@ -80,6 +80,7 @@ class SubAgent:
         check: "CheckHook | None" = None,
         adapt: "AdaptHook | None" = None,
         summarize: "SummarizeHook | None" = None,
+        widget: dict | None = None,
     ):
         self.name = name
         self.title = title
@@ -105,6 +106,9 @@ class SubAgent:
         self.summarize = summarize
         # ตัวอย่างคำสั่งที่ widget แสดงให้ผู้ใช้ลองพิมพ์ (แกนกลางไม่รู้ว่าแต่ละระบบทำอะไรได้)
         self.examples = tuple(examples)
+        # เมื่อฝัง widget ในหน้าเว็บของระบบนี้: widget อ่าน session ของผู้ใช้จากไหน และเรียก API ของระบบอย่างไร
+        # รูปแบบเดียวกับ "widget" ใน tenants.json (ดู app/security.py) ค่าใน tenants.json ทับค่านี้ได้
+        self.widget = widget
         self.folder: Path = BASE_DIR      # registry ตั้งค่าให้
         self.skill: str = ""              # เนื้อหา skill.md (registry โหลดให้)
         self.transport: httpx.AsyncBaseTransport | None = None  # ใส่ transport จำลองในเทสต์

@@ -17,6 +17,16 @@ AGENT = SubAgent(
               "บัญชีธนาคาร", "ค่าใช้จ่าย", "ออมเงิน"],
     base_url="http://localhost:8090",
     auth={"type": "bearer"},          # Personal Access Token (เมื่อเซิร์ฟเวอร์เรียกเอง)
+    # widget ในหน้า Firefly: Laravel Passport ตั้ง cookie laravel_token ให้แล้ว API รับ cookie นี้คู่กับ X-CSRF-TOKEN
+    # token ของ widget = ค่า CSRF ในหน้า ใช้แยก session ของผู้ใช้ (เปลี่ยนเมื่อล็อกอินใหม่)
+    widget={
+        "token": {"from": "meta", "name": "csrf-token"},
+        "request": {
+            "auth": "none",
+            "csrf": {"from": "meta", "name": "csrf-token", "header": "X-CSRF-TOKEN"},
+            "headers": {"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
+        },
+    },
     ui=ui,
     adapt=rules.adapt,
     present=rules.present,

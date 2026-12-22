@@ -6,13 +6,13 @@
 
 | ไฟล์ | หน้าที่ |
 |---|---|
-| `agent.py` | `SubAgent(...)`: สิทธิ์ของ action (policy), ชื่อไทย, ศัพท์ไทย→อังกฤษ และตัวอย่างคำสั่ง |
+| `agent.py` | `SubAgent(...)`: สิทธิ์ของ action (policy), ชื่อไทย, ศัพท์ไทย→อังกฤษ, `widget` (อ่าน session จากหน้าเว็บ) และตัวอย่างคำสั่ง |
 | `openapi.json` | เอกสาร API ของ Firefly (แปลงจาก YAML ของ `firefly-iii/api-docs` ดูหัวข้อ "สร้าง spec ใหม่") |
 | `skill.md` | ความรู้ที่ส่งให้โมเดล: ประเภทบัญชีและรายการ อ่านอะไรจากไหน วิธีบันทึก/แก้/ลบ |
 | `rules.py` | กฎที่ทำด้วยโค้ด: `adapt` ตั้งชื่อรายการ, `present` ย่อผล, `summarize` เขียนกล่องยืนยันเป็นประโยค |
 | `ui.py` | แผนที่ action → หน้าจอ (ไฮไลต์แถว และเปิดหน้าของรายการที่เพิ่งสร้าง) |
 | `seed.py` | สร้างข้อมูลทดสอบ (บัญชีไทย เงินบาท หมวด งบ และรายการเดือนนี้) |
-| `embed/` | Firefly 6.7.21 + Postgres + nginx ที่แทรก widget ให้ โดยไม่แก้โค้ด Firefly |
+| `embed/` | Firefly 6.7.21 + Postgres + nginx กลาง (`Backend/embed/`) ที่แทรก widget ให้ โดยไม่แก้โค้ด Firefly |
 | `tests/` | เทสต์เฉพาะของ Firefly (รันพร้อมเทสต์แกนกลางด้วย `pytest`) |
 
 ---
@@ -70,8 +70,9 @@ cd Backend/agents/firefly/embed
 copy .env.example .env        # แล้วใส่ APP_KEY (32 ตัวอักษร), DB_PASSWORD และ ASSISTANT_KEY
 docker compose up -d          # Firefly ที่ http://localhost:8090
 ```
-- `proxy` (nginx) ส่งต่อทุกอย่างให้ Firefly และแทรก `<script src="$ASSISTANT_URL/widget.js">` ก่อน `</body>`
-- Firefly ใช้ CSP แบบ nonce: nginx ดึง nonce จาก header ของ Firefly มาใส่ในสคริปต์ที่แทรก
+- `proxy` ใช้ nginx กลาง `Backend/embed/inject.conf.template` (`UPSTREAM: http://app:8080`) ส่งต่อทุกอย่างให้ Firefly
+  และแทรก `<script src="$ASSISTANT_URL/widget.js">` ก่อน `</body>`
+- Firefly ใช้ CSP แบบ nonce + `strict-dynamic`: nginx กลางดึง nonce จาก header ของ Firefly มาใส่ในสคริปต์ที่แทรก
   และเพิ่ม `ASSISTANT_URL` / `ASSISTANT_WS` ใน `connect-src` (ไม่ได้ปิด CSP)
 - ครั้งแรกให้สมัครบัญชีที่ `/register` (บัญชีแรกเป็น owner) แล้วสร้างข้อมูลทดสอบ:
   `.venv\Scripts\python agents\firefly\seed.py` (จากโฟลเดอร์ `Backend` อ่านอีเมล/รหัสผ่านจาก `FIREFLY_DEMO_*` ใน `embed/.env`)
@@ -83,18 +84,13 @@ docker compose up -d          # Firefly ที่ http://localhost:8090
   "title": "Firefly III",
   "public_key": "<ASSISTANT_KEY เดียวกับใน embed/.env>",
   "allowed_origins": ["http://localhost:8090"],
-  "widget": {
-    "token": {"from": "meta", "name": "csrf-token"},
-    "request": {
-      "auth": "none",
-      "csrf": {"from": "meta", "name": "csrf-token", "header": "X-CSRF-TOKEN"},
-      "headers": {"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"}
-    }
-  },
   "host_agent": "firefly",
   "agents": ["firefly"]
 }
 ```
+วิธีอ่าน session อยู่ใน `widget=` ของ `agent.py` (ไม่ต้องใส่ใน `tenants.json`):
+`token` จาก `<meta name="csrf-token">`, `request.auth: "none"`, CSRF จาก meta เดียวกันส่งเป็น `X-CSRF-TOKEN`
+และ header `X-Requested-With: XMLHttpRequest`, `Accept: application/json`
 - Firefly (Laravel Passport) ตั้ง cookie `laravel_token` ให้ทุกหน้าเว็บ API `/api/v1/*` รับ cookie นี้คู่กับ `X-CSRF-TOKEN`
   หน้าเว็บจึงเรียก API ด้วย session ของผู้ใช้ได้เลย ไม่ต้องมี token แยก (`auth: "none"` + `csrf`)
 - `token` ของ widget ใช้แยกผู้ใช้แต่ละ session (ค่า CSRF เปลี่ยนเมื่อล็อกอินใหม่)

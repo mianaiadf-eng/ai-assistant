@@ -34,14 +34,19 @@ services:
       - firefly_db:/var/lib/postgresql/data
     restart: unless-stopped
 
-  # หน้าเว็บ Firefly ผ่าน nginx: แทรก <script> ของ widget ท้ายหน้า HTML และปรับ CSP ให้ widget ทำงานได้
+  # หน้าเว็บ Firefly ผ่าน nginx กลาง (Backend/embed/inject.conf.template): แทรก widget และปรับ CSP
   proxy:
     image: mirror.gcr.io/library/nginx:alpine
     ports:
       - "8090:80"
-    env_file: .env
     volumes:
-      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ../../../embed/inject.conf.template:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      UPSTREAM: http://app:8080
+      ASSISTANT_URL: ${ASSISTANT_URL:?ตั้ง ASSISTANT_URL ใน .env}
+      ASSISTANT_WS: ${ASSISTANT_WS:?ตั้ง ASSISTANT_WS ใน .env}
+      ASSISTANT_TENANT: ${ASSISTANT_TENANT:?ตั้ง ASSISTANT_TENANT ใน .env}
+      ASSISTANT_KEY: ${ASSISTANT_KEY:?ตั้ง ASSISTANT_KEY ใน .env}
     depends_on:
       - app
     restart: unless-stopped
