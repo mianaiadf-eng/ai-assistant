@@ -32,7 +32,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from app.auth import vault
 from app.core import orchestrator
-from app.errors import describe_error
+from app.errors import UpstreamError, describe_error
 from app.security import check_access
 from app.services import bridge, pending
 from app.services.turns import CALL_TIMEOUT, owner_of
@@ -64,6 +64,9 @@ class Hub:
 
 hub = Hub()
 
+# งานที่ต้องทำให้จบแม้หน้าเว็บปิดไปแล้ว (asyncio เก็บ task ไว้แบบ weak ref จึงต้องถือไว้เอง)
+_background: set[asyncio.Task] = set()
+
 
 class Connection:
     def __init__(self, ws: WebSocket, tenant_id: str):
@@ -73,6 +76,8 @@ class Connection:
         self.owner = ""
         self.job: asyncio.Task | None = None
         self.chat_req: str | None = None      # req_id ของแชตที่กำลังทำ (None = งานนี้หยุดกลางทางไม่ได้)
+        self.must_finish = False              # งานนี้ยืนยันแล้ว: ปิดหน้าเว็บก็ต้องทำให้จบและบันทึกผล
+        self.closed = False
         self.waiting: dict[str, asyncio.Future] = {}
         self._send_lock = asyncio.Lock()
 
@@ -86,6 +91,8 @@ class Connection:
     # ---- Bridge (ดู app/services/bridge.py)
     async def http(self, method: str, path: str, query: dict, body,
                    body_format: str = "json") -> tuple[int, object]:
+        if self.closed:
+            raise UpstreamError("หน้าเว็บถูกปิดก่อนส่งคำสั่ง จึงยังไม่ได้ทำรายการนี้")
         call_id = secrets.token_urlsafe(8)
         fut = asyncio.get_running_loop().create_future()
         self.waiting[call_id] = fut
@@ -102,7 +109,7 @@ class Connection:
         await self.send(event)
 
     # ---- งาน
-    def _start(self, req_id, coro_factory) -> None:
+    def _start(self, req_id, coro_factory, must_finish: bool = False) -> None:
         async def runner():
             bridge.use(self)
             try:
@@ -114,6 +121,10 @@ class Connection:
                 await self.send({"type": "error", "req_id": req_id, "status": status, "detail": detail})
         self.chat_req = None
         self.job = asyncio.create_task(runner())
+        self.must_finish = must_finish
+        if must_finish:
+            _background.add(self.job)
+            self.job.add_done_callback(_background.discard)
 
     def _stop_chat(self, target) -> bool:
         """หยุดเฉพาะแชต ซึ่งยังไม่แก้ข้อมูลใด ๆ จนกว่าผู้ใช้จะยืนยัน
@@ -195,7 +206,7 @@ class Connection:
             async def do_confirm():
                 r = await orchestrator.confirm(rec, tenant, token)
                 return {"type": "confirmed", "action_id": action_id, **r.model_dump()}
-            self._start(req_id, do_confirm)
+            self._start(req_id, do_confirm, must_finish=True)
         elif kind == "link":
             async def do_link():
                 info = await orchestrator.link(tenant, token, str(msg.get("agent")),
@@ -208,11 +219,19 @@ class Connection:
             await self.send({"type": "error", "req_id": req_id, "status": 400, "detail": f"ไม่รู้จักคำสั่ง {kind}"})
 
     def close(self) -> None:
+        """หน้าเว็บปิด: แชตหยุดได้ (ยังไม่แก้ข้อมูล) แต่งานที่ยืนยันแล้วทำต่อจนจบ audit log จึงมีผลเสมอ
+        ถ้ากำลังรอผลจากหน้าเว็บที่ปิดไป จะไม่มีผลกลับมาอีก -> จบทันทีแบบ "ไม่ทราบผล" (ดู AgentCtx.http)"""
+        self.closed = True
         hub.remove(self)
-        if self.job is not None and not self.job.done():
+        running = self.job is not None and not self.job.done()
+        if running and not self.must_finish:
             self.job.cancel()
         for fut in self.waiting.values():
-            if not fut.done():
+            if fut.done():
+                continue
+            if running and self.must_finish:
+                fut.set_exception(TimeoutError("หน้าเว็บถูกปิดก่อนส่งผลกลับมา"))
+            else:
                 fut.cancel()
 
 

@@ -124,8 +124,11 @@ def _slim(schema, depth: int = 0):
     return out
 
 
-def build_actions(spec: dict, policy: dict | None = None) -> dict[str, Action]:
+def build_actions(spec: dict, policy: dict | None = None,
+                  hidden: dict[str, str] | None = None) -> dict[str, Action]:
+    """hidden (ถ้าส่งมา) ถูกเติมด้วย operationId -> ระดับความเสี่ยง ของ action ที่มีจริงแต่ policy ห้ามใช้"""
     policy = policy or {}
+    hidden = {} if hidden is None else hidden
     risk_override: dict = policy.get("risk", {})
     blocked = set(policy.get("blocked", []))
     blocked_tags = set(policy.get("blocked_tags", []))
@@ -143,8 +146,10 @@ def build_actions(spec: dict, policy: dict | None = None) -> dict[str, Action]:
             op_id = op.get("operationId") or f"{method}_{path}"
             tags = op.get("tags") or []
             if op_id in blocked or blocked_tags.intersection(tags):
+                hidden[op_id] = risk_override.get(op_id, METHOD_RISK[method])
                 continue
             if method != "get" and readonly_tags.intersection(tags):
+                hidden[op_id] = risk_override.get(op_id, METHOD_RISK[method])
                 continue
 
             params: list[Param] = []

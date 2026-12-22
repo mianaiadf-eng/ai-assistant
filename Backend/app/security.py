@@ -10,14 +10,36 @@
 """
 import re
 import secrets
+import time
 
 from fastapi import HTTPException, Request
 
 from app.config import APP_API_KEY, TENANTS
+from app.services import audit
 
 
 def _eq(a: str, b: str) -> bool:
     return bool(a) and bool(b) and secrets.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+# origin ที่ถูกปฏิเสธลง audit log (กฎ R8) ใครก็ยิงเข้ามาได้ จึงจำกัดไม่ให้ log โตไม่หยุด:
+# ต้นทางเดิมบันทึกครั้งเดียวต่อช่วงเวลา และรวมไม่เกิน ORIGIN_LOG_MAX บรรทัดต่อช่วง
+ORIGIN_LOG_WINDOW = 60
+ORIGIN_LOG_MAX = 20
+_origin_log: dict = {"start": 0.0, "seen": set()}
+
+
+def _log_bad_origin(origin: str, tenant_id: str) -> None:
+    now = time.monotonic()
+    if now - _origin_log["start"] >= ORIGIN_LOG_WINDOW:
+        _origin_log.update(start=now, seen=set())
+    seen, who = _origin_log["seen"], (tenant_id, origin[:200])
+    if who in seen or len(seen) >= ORIGIN_LOG_MAX:
+        return
+    seen.add(who)
+    # ถูกปฏิเสธก่อนรู้ว่าใครสั่งอะไร จึงไม่มีผู้ใช้ ระบบ และเครื่องมือ
+    audit.record_quietly("rejected", id=audit.new_id(), tenant=tenant_id, user="", agent="", tool="(access)",
+                         risk="write", rule="origin", detail=f"Origin: {who[1] or '(ไม่มี)'}")
 
 
 def check_access(key: str, origin: str, tenant_id: str) -> None:
@@ -29,6 +51,7 @@ def check_access(key: str, origin: str, tenant_id: str) -> None:
         raise HTTPException(status_code=401, detail="invalid api key")
 
     if origin not in (tenant.get("allowed_origins") or []):
+        _log_bad_origin(origin, tenant_id)
         raise HTTPException(status_code=403, detail="เว็บไซต์นี้ไม่ได้รับอนุญาตให้ใช้ผู้ช่วยของระบบนี้")
 
 

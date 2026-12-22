@@ -86,6 +86,7 @@ async def _run_openai(history, user_msg, toolset, ctx) -> str:
             fix = toolset.check_reply(text, ctx, user_msg)
             if fix and not corrected:
                 corrected = True
+                toolset.reject_reply(text, ctx)
                 messages.append({"role": "assistant", "content": text})
                 messages.append({"role": "user", "content": f"[ระบบ] {fix}"})
                 continue
@@ -116,6 +117,7 @@ async def _run_claude(history, user_msg, toolset, ctx) -> str:
             fix = toolset.check_reply(text, ctx, user_msg)
             if fix and not corrected:
                 corrected = True
+                toolset.reject_reply(text, ctx)
                 messages.append({"role": "assistant", "content": response.content})
                 messages.append({"role": "user", "content": f"[ระบบ] {fix}"})
                 continue
